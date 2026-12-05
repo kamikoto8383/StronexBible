@@ -8,6 +8,7 @@
 #include <QTextDocument>
 #include <QCursor>
 #include <QCoreApplication>
+#include <QEventLoop>
 #include <QStandardPaths>
 #include <QDir>
 #include <QHash>
@@ -56,6 +57,9 @@
 #include <QSet>
 #include <QSplitter>
 #include <QTimer>
+#include <QMetaObject>
+#include <QPointer>
+#include <QThread>
 #include <QMenu>
 #include <QListWidgetItem>
 #include <QDialogButtonBox>
@@ -926,6 +930,61 @@ static QString linkifyBibleRefs(const QString &html)
 }
 
 
+
+/** Убирает номера Стронга из HTML (для режима «Σ выкл.»). */
+static QString stripStrongNums(const QString &html)
+{
+    if (html.isEmpty())
+        return html;
+    QString out = html;
+    // кликабельные ссылки strong.local / strong:
+    {
+        static const QRegularExpression reLink(
+            QStringLiteral("<a\\b[^>]*href\\s*=\\s*['\"][^'\"]*strong[^'\"]*['\"][^>]*>.*?</a>"),
+            QRegularExpression::CaseInsensitiveOption
+                | QRegularExpression::DotMatchesEverythingOption);
+        out.replace(reLink, QString());
+    }
+    // красные span подстрочника с номером
+    {
+        static const QRegularExpression reSpan(
+            QStringLiteral("<span[^>]*>\\s*[GHgh]\\s*[0-9]{1,5}[a-z]?\\s*</span>"),
+            QRegularExpression::CaseInsensitiveOption);
+        out.replace(reSpan, QString());
+    }
+    // голые G1234 / H7225 (не внутри тегов)
+    {
+        static const QRegularExpression reBare(
+            QStringLiteral(R"(([GHgh])\s*([0-9]{1,5})([a-z](?![0-9]))?)"),
+            QRegularExpression::UseUnicodePropertiesOption);
+        QString rebuilt;
+        int pos = 0;
+        auto it = reBare.globalMatch(out);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            const int from = int(m.capturedStart());
+            const int to = int(m.capturedEnd());
+            if (from < pos)
+                continue;
+            const int lastLt = out.lastIndexOf(QLatin1Char('<'), from);
+            const int lastGt = out.lastIndexOf(QLatin1Char('>'), from);
+            if (lastLt > lastGt) {
+                // внутри тега — не трогаем
+                continue;
+            }
+            rebuilt += out.mid(pos, from - pos);
+            pos = to;
+        }
+        rebuilt += out.mid(pos);
+        out = rebuilt;
+    }
+    // (  ) пустые скобки после вырезания
+    out.replace(QRegularExpression(QStringLiteral("\\(\\s*\\)")), QString());
+    out.replace(QRegularExpression(QStringLiteral("\\[\\s*\\]")), QString());
+    out.replace(QRegularExpression(QStringLiteral(" {2,}")), QStringLiteral(" "));
+    return out;
+}
+
 /** Делает кликабельными номера Стронга: G1247, (G5319), H7225. */
 static QString linkifyStrongNums(const QString &html)
 {
@@ -1108,6 +1167,21 @@ public:
         });
 
         applyPaperStyle();
+        setAttribute(Qt::WA_StyledBackground, true);
+        {
+            QPalette pal = palette();
+            const QColor paper(0xf7, 0xf0, 0xe0);
+            for (int gi = 0; gi < 3; ++gi) {
+                const auto g = static_cast<QPalette::ColorGroup>(gi);
+                pal.setColor(g, QPalette::Window, paper);
+                pal.setColor(g, QPalette::Base, paper);
+                pal.setColor(g, QPalette::WindowText, QColor(0x1a, 0x12, 0x0a));
+                pal.setColor(g, QPalette::Text, QColor(0x1a, 0x12, 0x0a));
+            }
+            setPalette(pal);
+            if (m_browser)
+                m_browser->setPalette(pal);
+        }
         m_currentTitle = QString::fromUtf8("Справка");
         m_currentHtml = QString::fromUtf8(
             "<p class='hint'>Нажмите на греческое слово, номер Стронга или сноску в тексте — "
@@ -1593,6 +1667,147 @@ private:
     QPropertyAnimation *m_anim = nullptr;
 };
 
+
+static bool moduleLooksSynodal(const Module *m)
+{
+    if (!m)
+        return false;
+    const QString n = m->name().toLower();
+    return n.contains(QString::fromUtf8("синод"))
+        || n.contains(QLatin1String("synodal"))
+        || n.contains(QString::fromUtf8("рсп"))
+        || n.contains(QLatin1String("rsp"))
+        || n.contains(QString::fromUtf8("синодальный"));
+}
+
+static QStringList russianStopWords()
+{
+    static const QStringList sw = {
+        QString::fromUtf8("и"), QString::fromUtf8("в"), QString::fromUtf8("во"),
+        QString::fromUtf8("на"), QString::fromUtf8("не"), QString::fromUtf8("что"),
+        QString::fromUtf8("он"), QString::fromUtf8("она"), QString::fromUtf8("они"),
+        QString::fromUtf8("оно"), QString::fromUtf8("я"), QString::fromUtf8("мы"),
+        QString::fromUtf8("ты"), QString::fromUtf8("вы"), QString::fromUtf8("его"),
+        QString::fromUtf8("её"), QString::fromUtf8("ее"), QString::fromUtf8("их"),
+        QString::fromUtf8("с"), QString::fromUtf8("со"), QString::fromUtf8("к"),
+        QString::fromUtf8("ко"), QString::fromUtf8("по"), QString::fromUtf8("за"),
+        QString::fromUtf8("из"), QString::fromUtf8("у"), QString::fromUtf8("о"),
+        QString::fromUtf8("об"), QString::fromUtf8("от"), QString::fromUtf8("до"),
+        QString::fromUtf8("для"), QString::fromUtf8("как"), QString::fromUtf8("а"),
+        QString::fromUtf8("но"), QString::fromUtf8("или"), QString::fromUtf8("же"),
+        QString::fromUtf8("бы"), QString::fromUtf8("ли"), QString::fromUtf8("это"),
+        QString::fromUtf8("то"), QString::fromUtf8("так"), QString::fromUtf8("уже"),
+        QString::fromUtf8("есть"), QString::fromUtf8("был"), QString::fromUtf8("была"),
+        QString::fromUtf8("были"), QString::fromUtf8("быть"), QString::fromUtf8("чтобы"),
+        QString::fromUtf8("если"), QString::fromUtf8("когда"), QString::fromUtf8("где"),
+        QString::fromUtf8("ни"), QString::fromUtf8("да"), QString::fromUtf8("нет"),
+        QString::fromUtf8("все"), QString::fromUtf8("всё"), QString::fromUtf8("еще"),
+        QString::fromUtf8("ещё"), QString::fromUtf8("только"), QString::fromUtf8("уже"),
+        QString::fromUtf8("сего"), QString::fromUtf8("сей"), QString::fromUtf8("сия"),
+        QString::fromUtf8("сии"), QString::fromUtf8("ибо"), QString::fromUtf8("яко"),
+        QString::fromUtf8("дабы"), QString::fromUtf8("есть"), QString::fromUtf8("будет"),
+        QString::fromUtf8("своей"), QString::fromUtf8("своего"), QString::fromUtf8("своих"),
+        QString::fromUtf8("который"), QString::fromUtf8("которая"), QString::fromUtf8("которые"),
+        QString::fromUtf8("который"), QString::fromUtf8("сему"), QString::fromUtf8("того"),
+        QString::fromUtf8("тебе"), QString::fromUtf8("мне"), QString::fromUtf8("нам"),
+        QString::fromUtf8("вам"), QString::fromUtf8("них"), QString::fromUtf8("него"),
+        QString::fromUtf8("неё"), QString::fromUtf8("нее"), QString::fromUtf8("при")
+    };
+    return sw;
+}
+
+static QStringList extractKeywords(const QString &plain, int maxCount = 8)
+{
+    QHash<QString, int> freq;
+    const QStringList stops = russianStopWords();
+    static const QRegularExpression reWord(
+        QString::fromUtf8("[А-Яа-яЁёA-Za-z]{4,}"),
+        QRegularExpression::UseUnicodePropertiesOption);
+    auto it = reWord.globalMatch(plain);
+    while (it.hasNext()) {
+        QString w = it.next().captured().toLower();
+        w.replace(QString::fromUtf8("ё"), QString::fromUtf8("е"));
+        if (stops.contains(w))
+            continue;
+        freq[w]++;
+    }
+    QList<QPair<int, QString>> ranked;
+    for (auto it = freq.constBegin(); it != freq.constEnd(); ++it)
+        ranked.append({it.value(), it.key()});
+    std::sort(ranked.begin(), ranked.end(), [](const auto &a, const auto &b) {
+        if (a.first != b.first)
+            return a.first > b.first;
+        return a.second < b.second;
+    });
+    QStringList out;
+    for (const auto &p : ranked) {
+        out << p.second;
+        if (out.size() >= maxCount)
+            break;
+    }
+    return out;
+}
+
+/** Группирует стихи главы в смысловые блоки и добавляет боковую ¶-скобку. */
+static QString wrapSynodalParagraphs(const QString &html, int book, int chapter)
+{
+    if (html.isEmpty())
+        return html;
+
+    static const QRegularExpression reVerse(
+        QStringLiteral("(<a\\s+name=['\"]v(\\d+)['\"][^>]*>)"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    struct Piece { int verse; int start; };
+    QVector<Piece> pieces;
+    auto it = reVerse.globalMatch(html);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        pieces.append({m.captured(2).toInt(), int(m.capturedStart())});
+    }
+    if (pieces.size() < 2)
+        return html;
+
+    // Размер группы: 3–5 стихов; в конце — остаток
+    const int groupSize = 4;
+    QString out;
+    int pos = 0;
+    for (int gi = 0; gi < pieces.size(); gi += groupSize) {
+        const int i0 = gi;
+        const int i1 = qMin(gi + groupSize, pieces.size()) - 1;
+        const int vFrom = pieces[i0].verse;
+        const int vTo = pieces[i1].verse;
+        const int blockStart = pieces[i0].start;
+        const int blockEnd = (i1 + 1 < pieces.size()) ? pieces[i1 + 1].start : html.size();
+
+        out += html.mid(pos, blockStart - pos);
+
+        const QString body = html.mid(blockStart, blockEnd - blockStart);
+        const QString href = QStringLiteral("para:%1:%2:%3-%4")
+                                 .arg(book).arg(chapter).arg(vFrom).arg(vTo);
+        out += QStringLiteral(
+            "<table style='width:100%%;border-collapse:collapse;margin:10px 0 12px 0;'>"
+            "<tr>"
+            "<td style='width:22px;vertical-align:top;padding:2px 4px 2px 0;'>"
+            "<a href='%1' title='Схема и смысл абзаца (ст. %2–%3)' "
+            "style='display:block;text-decoration:none;color:#6a1b9a;font-size:16px;"
+            "font-weight:700;line-height:1.15;text-align:center;'>"
+            "&#123;<br>&#182;<br>&#125;</a>"
+            "</td>"
+            "<td style='vertical-align:top;border-left:3px solid #8e24aa;"
+            "padding:2px 0 2px 10px;background:rgba(142,36,170,0.04);'>"
+            "%4"
+            "</td></tr></table>")
+                   .arg(href,
+                        QString::number(vFrom),
+                        QString::number(vTo),
+                        body);
+        pos = blockEnd;
+    }
+    out += html.mid(pos);
+    return out;
+}
+
 BibleView::BibleView(QWidget *parent)
     : QWidget(parent)
 {
@@ -1675,11 +1890,73 @@ BibleView::BibleView(QWidget *parent)
     connect(fontMinus, &QPushButton::clicked, this, &BibleView::onFontSmaller);
     connect(fontPlus, &QPushButton::clicked, this, &BibleView::onFontBigger);
 
+    navLayout->addSpacing(6);
+    m_strongBtn = new QPushButton(QString::fromUtf8("Σ"), this);
+    m_strongBtn->setCheckable(true);
+    m_strongBtn->setChecked(true);
+    m_strongBtn->setFixedSize(28, 28);
+    m_strongBtn->setMaximumWidth(28);
+    m_strongBtn->setToolTip(QString::fromUtf8("Показать / скрыть номера Стронга (G/H)"));
+    m_strongBtn->setStyleSheet(QStringLiteral(
+        "QPushButton {"
+        "  font-weight:800; font-size:15px; border-radius:5px;"
+        "  border:1px solid #5a6a8a; background:#3a4560; color:#a8b8d0;"
+        "}"
+        "QPushButton:checked {"
+        "  background:#1e88e5; color:#ffffff; border:1px solid #64b5f6;"
+        "}"
+        "QPushButton:hover {"
+        "  background:#4a5a7a; color:#e3f2fd;"
+        "}"
+        "QPushButton:checked:hover {"
+        "  background:#2196f3; color:#ffffff;"
+        "}"));
+    navLayout->addWidget(m_strongBtn);
+    connect(m_strongBtn, &QPushButton::toggled, this, &BibleView::onToggleStrongNums);
+
+    navLayout->addSpacing(4);
+    m_paraBtn = new QPushButton(QString::fromUtf8("¶"), this);
+    m_paraBtn->setCheckable(true);
+    m_paraBtn->setChecked(false);
+    m_paraBtn->setFixedSize(28, 28);
+    m_paraBtn->setMaximumWidth(28);
+    m_paraBtn->setToolTip(QString::fromUtf8(
+        "Абзацы: скобки у смысловых блоков (Синодальный). Клик по скобке — схема и смысл"));
+    m_paraBtn->setStyleSheet(QStringLiteral(
+        "QPushButton {"
+        "  font-weight:800; font-size:15px; border-radius:5px;"
+        "  border:1px solid #7e57c2; background:#4a3a60; color:#d1c4e9;"
+        "}"
+        "QPushButton:checked {"
+        "  background:#8e24aa; color:#ffffff; border:1px solid #ce93d8;"
+        "}"
+        "QPushButton:hover { background:#5e4a78; color:#f3e5f5; }"
+        "QPushButton:checked:hover { background:#9c27b0; color:#ffffff; }"
+        "}"));
+    navLayout->addWidget(m_paraBtn);
+    connect(m_paraBtn, &QPushButton::toggled, this, &BibleView::onToggleParagraphs);
+
     navLayout->addStretch();
     mainLayout->addLayout(navLayout);
 
     connect(m_prevBtn, &QPushButton::clicked, this, &BibleView::onPrevChapter);
     connect(m_nextBtn, &QPushButton::clicked, this, &BibleView::onNextChapter);
+    {
+        const bool show = appSettings().value(QStringLiteral("ui/showStrongNums"), true).toBool();
+        m_showStrongNums = show;
+        if (m_strongBtn) {
+            m_strongBtn->blockSignals(true);
+            m_strongBtn->setChecked(show);
+            m_strongBtn->blockSignals(false);
+        }
+        const bool para = appSettings().value(QStringLiteral("ui/showParagraphs"), false).toBool();
+        m_showParagraphs = para;
+        if (m_paraBtn) {
+            m_paraBtn->blockSignals(true);
+            m_paraBtn->setChecked(para);
+            m_paraBtn->blockSignals(false);
+        }
+    }
     connect(m_verseCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &BibleView::onVerseChanged);
 
@@ -2882,8 +3159,153 @@ void BibleView::onVerseChanged(int index)
     savePanelState(this);
 }
 
+void BibleView::onToggleStrongNums(bool on)
+{
+    m_showStrongNums = on;
+    if (m_strongBtn && m_strongBtn->isChecked() != on) {
+        m_strongBtn->blockSignals(true);
+        m_strongBtn->setChecked(on);
+        m_strongBtn->blockSignals(false);
+    }
+    appSettings().setValue(QStringLiteral("ui/showStrongNums"), on);
+    appSettings().sync();
+    loadChapter();
+}
+
+void BibleView::onToggleParagraphs(bool on)
+{
+    m_showParagraphs = on;
+    if (m_paraBtn && m_paraBtn->isChecked() != on) {
+        m_paraBtn->blockSignals(true);
+        m_paraBtn->setChecked(on);
+        m_paraBtn->blockSignals(false);
+    }
+    appSettings().setValue(QStringLiteral("ui/showParagraphs"), on);
+    appSettings().sync();
+    if (on && m_module && !moduleLooksSynodal(m_module)) {
+        // режим рассчитан на Синодальный — мягко предупредим в статусе через подсказку окна
+    }
+    loadChapter();
+}
+
+void BibleView::showParagraphAnalysis(int book, int chapter, int vFrom, int vTo)
+{
+    if (!m_module || vFrom <= 0 || vTo < vFrom)
+        return;
+
+    QString plain;
+    QStringList verseLines;
+    for (int v = vFrom; v <= vTo; ++v) {
+        QString raw = m_module->getVerseText(book, chapter, v);
+        QTextDocument doc;
+        doc.setHtml(raw);
+        QString p = doc.toPlainText().trimmed();
+        // убрать ведущий номер стиха
+        static const QRegularExpression reLead(QStringLiteral(R"(^\s*\d+[.:)]\s*)"));
+        p.remove(reLead);
+        if (p.isEmpty())
+            continue;
+        verseLines << QStringLiteral("<b>%1</b> %2").arg(v).arg(p.toHtmlEscaped());
+        if (!plain.isEmpty())
+            plain += QLatin1Char(' ');
+        plain += p;
+    }
+    if (plain.isEmpty()) {
+        showWordInfo(QString::fromUtf8("<p>Нет текста для разбора.</p>"));
+        return;
+    }
+
+    const QStringList keys = extractKeywords(plain, 8);
+
+    // Простая «схема»: деление на предложения
+    QStringList sentences;
+    {
+        QString buf;
+        for (const QChar ch : plain) {
+            buf += ch;
+            if (ch == QChar('.') || ch == QChar('!') || ch == QChar('?')
+                || ch == QChar(0x2026)) {
+                const QString s = buf.trimmed();
+                if (s.size() > 8)
+                    sentences << s;
+                buf.clear();
+            }
+        }
+        const QString tail = buf.trimmed();
+        if (tail.size() > 8)
+            sentences << tail;
+    }
+    if (sentences.isEmpty())
+        sentences << plain;
+
+    QString diagram = QString::fromUtf8(
+        "<div style='font-family:monospace,Consolas,monospace;line-height:1.45;"
+        "background:#f3e5f5;border:1px solid #ce93d8;border-radius:6px;padding:10px 12px;"
+        "color:#311b92;'>");
+    diagram += QString::fromUtf8("<div style='font-weight:700;margin-bottom:6px;'>Схема отрывка %1:%2–%3</div>")
+                   .arg(chapter).arg(vFrom).arg(vTo);
+    for (int i = 0; i < sentences.size(); ++i) {
+        QString s = sentences.at(i);
+        if (s.size() > 140)
+            s = s.left(137) + QStringLiteral("…");
+        const QString branch = (i + 1 == sentences.size()) ? QString::fromUtf8("└─ ")
+                                                            : QString::fromUtf8("├─ ");
+        diagram += QStringLiteral("<div>%1%2</div>")
+                       .arg(branch, s.toHtmlEscaped());
+    }
+    diagram += QStringLiteral("</div>");
+
+    QString keyHtml;
+    if (!keys.isEmpty()) {
+        keyHtml = QString::fromUtf8("<p><b>Ключевые слова:</b> ");
+        QStringList styled;
+        for (const QString &k : keys)
+            styled << QStringLiteral("<span style='background:#ede7f6;padding:1px 6px;"
+                                     "border-radius:3px;margin-right:4px;'>%1</span>")
+                          .arg(k.toHtmlEscaped());
+        keyHtml += styled.join(QString()) + QStringLiteral("</p>");
+    }
+
+    // Краткий «смысл» по шаблону
+    QString sense = QString::fromUtf8(
+        "<p style='line-height:1.5;'><b>Сжатый смысл (упрощённо):</b> "
+        "в стихах %1–%2 этой главы раскрывается мысль, связанная с темами: <i>%3</i>. "
+        "Отрывок читается как единый смысловой блок: сначала задаётся основа (%4), "
+        "далее следует развитие и уточнение. Это черновой разбор по ключевым словам, "
+        "без глубокого богословского толкования.</p>")
+                        .arg(vFrom)
+                        .arg(vTo)
+                        .arg(keys.isEmpty() ? QString::fromUtf8("основным понятиям текста")
+                                            : keys.mid(0, 5).join(QString::fromUtf8(", ")))
+                        .arg(sentences.first().left(80).toHtmlEscaped()
+                             + (sentences.first().size() > 80 ? QStringLiteral("…") : QString()));
+
+    const QString bookName = m_module->bookNameById(book);
+    QString html = QString::fromUtf8(
+        "<div style='color:#1a120a;'>"
+        "<div style='font-size:1.1em;font-weight:700;color:#6a1b9a;margin-bottom:8px;'>"
+        "¶ %1 %2:%3–%4</div>"
+        "<div style='margin-bottom:10px;padding:8px;background:#fff8e8;border-radius:6px;"
+        "border:1px solid #e0d0b0;font-size:0.95em;'>%5</div>"
+        "%6%7%8"
+        "<p style='color:#6a5a40;font-size:0.85em;margin-top:12px;'>"
+        "Режим «абзац»: локальный упрощённый разбор (схема + ключевые слова + краткий смысл).</p>"
+        "</div>")
+                       .arg(bookName.toHtmlEscaped())
+                       .arg(chapter)
+                       .arg(vFrom)
+                       .arg(vTo)
+                       .arg(verseLines.join(QStringLiteral("<br>")),
+                            diagram,
+                            keyHtml,
+                            sense);
+
+    showWordInfo(html);
+}
+
 void BibleView::loadChapter()
 {
+
     if (!m_module || !m_textView) return;
     int index = m_bookCombo->currentIndex();
     if (index < 0) {
@@ -2905,9 +3327,18 @@ void BibleView::loadChapter()
     int limit = isDictionary ? 100 : -1;
 
     QString html = m_module->getChapterText(m_currentBook, m_currentChapter, m_lastSearchQuery, limit);
-    // Номера Стронга в тексте (в т.ч. импортированные MyBible) — кликабельны
-    if (!isDictionary && !html.isEmpty())
-        html = linkifyStrongNums(linkifyBibleRefs(html));
+    // Номера Стронга: показывать (кликабельно) или скрыть по кнопке Σ
+    if (!isDictionary && !html.isEmpty()) {
+        html = linkifyBibleRefs(html);
+        if (m_showStrongNums)
+            html = linkifyStrongNums(html);
+        else
+            html = stripStrongNums(html);
+        if (m_showParagraphs && m_module && m_module->isBibleText()
+            && moduleLooksSynodal(m_module)) {
+            html = wrapSynodalParagraphs(html, m_currentBook, m_currentChapter);
+        }
+    }
     // Ссылки MyBible B:книга глава:стих → кликабельный mbible:
     {
         static const QRegularExpression re1(
@@ -3513,6 +3944,31 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
 
 void BibleView::onAnchorClicked(const QUrl &url)
 {
+    // Абзац: para:book:chapter:from-to
+    if (url.scheme() == QLatin1String("para") || url.toString().startsWith(QLatin1String("para:"))) {
+        QString s = url.toString();
+        if (s.startsWith(QLatin1String("para:")))
+            s = s.mid(5);
+        // book:chapter:from-to
+        const QStringList parts = s.split(QLatin1Char(':'));
+        if (parts.size() >= 3) {
+            const int b = parts.at(0).toInt();
+            const int c = parts.at(1).toInt();
+            const QString range = parts.at(2);
+            int vFrom = 0, vTo = 0;
+            const int dash = range.indexOf(QLatin1Char('-'));
+            if (dash > 0) {
+                vFrom = range.left(dash).toInt();
+                vTo = range.mid(dash + 1).toInt();
+            } else {
+                vFrom = vTo = range.toInt();
+            }
+            if (b > 0 && c > 0 && vFrom > 0)
+                showParagraphAnalysis(b, c, vFrom, vTo > 0 ? vTo : vFrom);
+        }
+        return;
+    }
+
     // Меню стиха (лупа): verseact:book:chapter:verse  или  vm://...
     {
         const QString s = url.toString();
@@ -4018,36 +4474,52 @@ void BibleView::onAnchorClicked(const QUrl &url)
         }
     }
 
-    QString html;
-    // 1) сначала греческое/евр. слово в установленных словарях (СимфГрч, лексиконы…)
-    if (!word.isEmpty())
-        html = Module::lookupInDictionaries(word);
-    // 2) затем номер Стронга
-    if (html.isEmpty() && !strong.isEmpty())
-        html = Module::lookupInDictionaries(strong);
-    // 2б) ключи/комментарии: при наличии Стронга или если словари пусты
-    // (полный LIKE по всем комментариям на каждый клик сильно тормозит)
-    if (!strong.isEmpty() || html.isEmpty()) {
-        const QString inCommentaries = Module::lookupInCommentaries(word, strong);
-        if (!inCommentaries.isEmpty()) {
-            if (!html.isEmpty())
-                html += QStringLiteral(
-                    "<div style=\"margin:16px 0;border-top:2px solid #c4b090;\"></div>");
-            html += inCommentaries;
-        }
-    }
-    // 3) глосса из подстрочника / мини-лексикон
-    if (html.isEmpty()) {
-        if (meaning.isEmpty())
-            meaning = Module::lookupGloss(word);
-        if (meaning.isEmpty() || meaning == QString::fromUtf8("—"))
-            meaning = QString::fromUtf8("перевод не найден");
+    // Поиск в фоне — UI не блокируется; окно только с готовым текстом
+    const QString wordCopy = word;
+    const QString strongCopy = strong;
+    const QString meaningCopy = meaning;
+    QPointer<BibleView> self(this);
 
-        html = QString::fromUtf8("<b>%1</b> — %2").arg(word.toHtmlEscaped(), meaning.toHtmlEscaped());
-        if (!strong.isEmpty())
-            html = QString::fromUtf8("<b>%1</b> · ").arg(strong.toHtmlEscaped()) + html;
-    }
-    showWordInfo(html);
+    QThread *worker = QThread::create([self, wordCopy, strongCopy, meaningCopy]() {
+        QString html;
+        if (!wordCopy.isEmpty())
+            html = Module::lookupInDictionaries(wordCopy);
+        if (html.isEmpty() && !strongCopy.isEmpty())
+            html = Module::lookupInDictionaries(strongCopy);
+
+        if (!strongCopy.isEmpty()) {
+            const QString inCommentaries = Module::lookupInCommentaries(wordCopy, strongCopy);
+            if (!inCommentaries.isEmpty()) {
+                if (!html.isEmpty())
+                    html += QStringLiteral(
+                        "<div style=\"margin:16px 0;border-top:2px solid #c4b090;\"></div>");
+                html += inCommentaries;
+            }
+        }
+
+        if (html.isEmpty()) {
+            QString meaning = meaningCopy;
+            if (meaning.isEmpty())
+                meaning = Module::lookupGloss(wordCopy);
+            if (meaning.isEmpty() || meaning == QString::fromUtf8("—"))
+                meaning = QString::fromUtf8("перевод не найден");
+            html = QString::fromUtf8("<b>%1</b> — %2")
+                       .arg(wordCopy.toHtmlEscaped(), meaning.toHtmlEscaped());
+            if (!strongCopy.isEmpty())
+                html = QString::fromUtf8("<b>%1</b> · ").arg(strongCopy.toHtmlEscaped()) + html;
+        }
+
+        if (!self)
+            return;
+        const QString htmlOut = html;
+        QMetaObject::invokeMethod(self.data(), [self, htmlOut]() {
+            if (!self)
+                return;
+            self->showWordInfo(htmlOut);
+        }, Qt::QueuedConnection);
+    });
+    QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
 }
 
 void BibleView::showWordInfo(const QString &html)
@@ -4072,6 +4544,8 @@ void BibleView::showWordInfo(const QString &html)
     } else {
         m_wordWindow->setHtml(html);
     }
+    // Сначала текст, потом показ — без чёрного пустого кадра
+    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     m_wordWindow->show();
     m_wordWindow->raise();
     m_wordWindow->activateWindow();

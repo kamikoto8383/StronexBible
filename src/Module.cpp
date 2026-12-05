@@ -16,6 +16,9 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QDir>
+#include <QDateTime>
+#include <QThread>
+#include <QMutex>
 #include <QUuid>
 #include <QDebug>
 #include <QStandardPaths>
@@ -3018,8 +3021,63 @@ static QStringList dictionaryModuleRoots()
     return roots;
 }
 
+
+static QSqlDatabase keptModuleDb(const QString &dbPath, const char *prefix)
+{
+    // Соединения SQLite нельзя шарить между потоками — ключ включает id потока.
+    static QHash<QString, QString> connByPath;
+    if (dbPath.isEmpty() || !QFile::exists(dbPath))
+        return {};
+    const quintptr tid = reinterpret_cast<quintptr>(QThread::currentThreadId());
+    const QString key = QString::fromLatin1(prefix) + QLatin1Char('|')
+                        + QString::number(tid) + QLatin1Char('|') + dbPath;
+    if (connByPath.contains(key)) {
+        QSqlDatabase db = QSqlDatabase::database(connByPath.value(key), false);
+        if (db.isOpen())
+            return db;
+        const QString old = connByPath.take(key);
+        if (QSqlDatabase::contains(old))
+            QSqlDatabase::removeDatabase(old);
+    }
+    const QString conn = QStringLiteral("%1_%2_%3")
+                             .arg(QLatin1String(prefix))
+                             .arg(tid)
+                             .arg(qHash(dbPath));
+    if (QSqlDatabase::contains(conn))
+        QSqlDatabase::removeDatabase(conn);
+    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+    db.setDatabaseName(dbPath);
+    db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+    if (!db.open())
+        return {};
+    {
+        QSqlQuery pr(db);
+        pr.exec(QStringLiteral("PRAGMA temp_store=MEMORY"));
+        pr.exec(QStringLiteral("PRAGMA cache_size=-16000"));
+        pr.exec(QStringLiteral("PRAGMA query_only=ON"));
+    }
+    connByPath.insert(key, conn);
+    return db;
+}
+
+static QHash<QString, QString> &dictLookupCache()
+{
+    static QHash<QString, QString> c;
+    return c;
+}
+static QStringList &dictLookupCacheOrder()
+{
+    static QStringList o;
+    return o;
+}
+
 static QVector<DictionaryModuleCandidate> dictionaryModuleCandidates()
 {
+    static QVector<DictionaryModuleCandidate> s_cached;
+    static qint64 s_cachedAt = 0;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!s_cached.isEmpty() && (now - s_cachedAt) < 60000)
+        return s_cached;
     QVector<DictionaryModuleCandidate> out;
     for (const QString &root : dictionaryModuleRoots()) {
         QDir dir(root);
@@ -3069,7 +3127,9 @@ static QVector<DictionaryModuleCandidate> dictionaryModuleCandidates()
             return a.rank < b.rank;
         return a.name.localeAwareCompare(b.name) < 0;
     });
-    return out;
+    s_cached = out;
+    s_cachedAt = now;
+    return s_cached;
 }
 
 static QStringList dictionaryTopicVariants(const QString &rawIn)
@@ -3318,22 +3378,24 @@ QString Module::lookupInDictionaries(const QString &topicIn)
     if (variants.isEmpty())
         return {};
 
+    const QString cacheKey = QStringLiteral("D|") + variants.join(QLatin1Char(''));
+    if (dictLookupCache().contains(cacheKey))
+        return dictLookupCache().value(cacheKey);
+    const bool topicIsStrongEarly = !variants.isEmpty()
+        && (variants.first().startsWith(QLatin1Char('G'), Qt::CaseInsensitive)
+            || variants.first().startsWith(QLatin1Char('H'), Qt::CaseInsensitive)
+            || (variants.first().size() >= 1 && variants.first().at(0).isDigit()));
+
     // Показываем статьи из ВСЕХ установленных словарей/лексиконов,
     // которые содержат эту тему, а не только из первого найденного.
     QString combined;
     const QVector<DictionaryModuleCandidate> candidates = dictionaryModuleCandidates();
     for (const DictionaryModuleCandidate &cand : candidates) {
         const QString dbPath = cand.path + QStringLiteral("/data.sqlite");
-        const QString conn = QStringLiteral("dict_lookup_%1")
-                                 .arg(qHash(dbPath + variants.first()));
         QString result;
         {
-            if (QSqlDatabase::contains(conn))
-                QSqlDatabase::removeDatabase(conn);
-            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
-            db.setDatabaseName(dbPath);
-            db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
-            if (db.open()) {
+            QSqlDatabase db = keptModuleDb(dbPath, "dict_keep");
+            if (db.isOpen()) {
                 const QStringList tables = db.tables();
                 const bool hasDictionary = tables.contains(QStringLiteral("dictionary"), Qt::CaseInsensitive);
                 const bool hasStrongs = tables.contains(QStringLiteral("strongs"), Qt::CaseInsensitive);
@@ -3453,7 +3515,8 @@ QString Module::lookupInDictionaries(const QString &topicIn)
                                         foundTopic = q.value(0).toString();
                                 }
                             }
-                            if (foundTopic.isEmpty()) {
+                            // LIKE по raw_definition — полный скан; для G/H номеров пропускаем
+                            if (foundTopic.isEmpty() && !topicIsStrongEarly) {
                                 const QStringList patterns = {
                                     QStringLiteral("%S:") + lemma + QStringLiteral("%"),
                                     QStringLiteral("%S:") + QString::fromLatin1(QUrl::toPercentEncoding(lemma)) + QStringLiteral("%")
@@ -3462,7 +3525,7 @@ QString Module::lookupInDictionaries(const QString &topicIn)
                                     QSqlQuery q(db);
                                     q.prepare(QStringLiteral(
                                         "SELECT topic FROM dictionary "
-                                        "WHERE raw_definition LIKE ? LIMIT 1"));
+                                        "WHERE topic LIKE ? LIMIT 1"));
                                     q.addBindValue(pat);
                                     if (q.exec() && q.next()) {
                                         foundTopic = q.value(0).toString();
@@ -3504,8 +3567,12 @@ QString Module::lookupInDictionaries(const QString &topicIn)
                     }
                 }
 
-                // 3) старый формат: статья в verses, тема в начале жирным
-                if (result.isEmpty() && !hasDictionary) {
+                // 3) старый формат: LIKE по verses — только не для номеров Стронга
+                const bool topicIsStrong = !variants.isEmpty()
+                    && (variants.first().startsWith(QLatin1Char('G'), Qt::CaseInsensitive)
+                        || variants.first().startsWith(QLatin1Char('H'), Qt::CaseInsensitive)
+                        || variants.first().at(0).isDigit());
+                if (result.isEmpty() && !hasDictionary && !topicIsStrong) {
                     for (const QString &var : variants) {
                         QSqlQuery q(db);
                         q.prepare(QStringLiteral(
@@ -3538,18 +3605,29 @@ QString Module::lookupInDictionaries(const QString &topicIn)
                     }
                 }
             }
-            db.close();
+            // keep connection open
         }
-        QSqlDatabase::removeDatabase(conn);
         if (!result.isEmpty()) {
             if (!combined.isEmpty())
                 combined += QStringLiteral(
                     "<div style=\"margin:14px 0;border-top:1px dashed #c4b090;\"></div>");
             combined += result;
+            // Для Стронга достаточно 2–3 статей — дальше обычно дубли
+            if (topicIsStrongEarly && combined.size() > 2500)
+                break;
         }
+    }
+    {
+        auto &c = dictLookupCache();
+        auto &ord = dictLookupCacheOrder();
+        c.insert(cacheKey, combined);
+        ord.append(cacheKey);
+        while (ord.size() > 300)
+            c.remove(ord.takeFirst());
     }
     return combined;
 }
+
 
 /** Поиск греческого слова / номера Стронга в установленных комментариях и ключах
  *  (например, лингвистический и экзегетический ключ к греческому НЗ). */
@@ -3565,13 +3643,15 @@ QString Module::lookupInCommentaries(const QString &word, const QString &strongN
     if (s_cache.contains(cacheKey))
         return s_cache.value(cacheKey);
 
-    // Если есть номер Стронга — ищем только по нему (быстро и точнее).
-    // Широкий LIKE по греческой форме — только когда Стронга нет.
+    // Только узкие шаблоны. Запрещён голый "%G1234%" — полный скан огромных модулей.
     if (!strongNorm.isEmpty()) {
         for (const QString &v : dictionaryTopicVariants(strongNorm)) {
             patterns << QStringLiteral("%S:") + v + QStringLiteral("%");
+            patterns << QStringLiteral("%(S:") + v + QStringLiteral(")%");
             patterns << QStringLiteral("%(") + v + QStringLiteral(")%");
-            patterns << QStringLiteral("%") + v + QStringLiteral("%");
+            // MyBible / ключи: <S>1234</S> или [G1234]
+            patterns << QStringLiteral("%<S>") + v.mid(1) + QStringLiteral("</S>%");
+            patterns << QStringLiteral("%[") + v + QStringLiteral("]%");
         }
     } else if (!w.isEmpty()) {
         QStringList wordVars;
@@ -3615,15 +3695,23 @@ QString Module::lookupInCommentaries(const QString &word, const QString &strongN
             const QJsonObject obj = doc.object();
             const QString name = obj.value(QStringLiteral("name")).toString();
             const QString type = obj.value(QStringLiteral("type")).toString().toLower();
-            const bool commentaryLike =
-                type.contains(QLatin1String("comment"))
-                || type.contains(QLatin1String("exposit"))
-                || type.contains(QLatin1String("notes"))
-                || type.contains(QLatin1String("footnote"))
-                || type.contains(QString::fromUtf8("коммент"))
-                || type.contains(QString::fromUtf8("толкован"))
-                || type.contains(QString::fromUtf8("сноск"));
-            if (!commentaryLike)
+            // Для клика по слову/Стронгу — только «ключи» и словарные комментарии,
+            // не все толкования (Генри и т.п.): иначе LIKE по миллионам строк.
+            const QString nlow = name.toLower();
+            const bool keyLike =
+                nlow.contains(QLatin1String("strong"))
+                || nlow.contains(QString::fromUtf8("стронг"))
+                || nlow.contains(QString::fromUtf8("ключ"))
+                || nlow.contains(QLatin1String("lexicon"))
+                || nlow.contains(QString::fromUtf8("лексикон"))
+                || nlow.contains(QString::fromUtf8("лингвист"))
+                || nlow.contains(QString::fromUtf8("экзегет"))
+                || nlow.contains(QLatin1String("thayer"))
+                || nlow.contains(QString::fromUtf8("дворец"))
+                || nlow.contains(QLatin1String("morph"))
+                || type.contains(QLatin1String("strong"))
+                || type.contains(QLatin1String("lexicon"));
+            if (!keyLike)
                 continue;
             if (seenModules.contains(name))
                 continue;
@@ -3631,15 +3719,10 @@ QString Module::lookupInCommentaries(const QString &word, const QString &strongN
             if (!QFile::exists(dbPath))
                 continue;
 
-            const QString conn = QStringLiteral("comm_lookup_%1").arg(qHash(dbPath));
             QString section;
             {
-                if (QSqlDatabase::contains(conn))
-                    QSqlDatabase::removeDatabase(conn);
-                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
-                db.setDatabaseName(dbPath);
-                db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
-                if (db.open() && db.tables().contains(QStringLiteral("verses"), Qt::CaseInsensitive)) {
+                QSqlDatabase db = keptModuleDb(dbPath, "comm_keep");
+                if (db.isOpen() && db.tables().contains(QStringLiteral("verses"), Qt::CaseInsensitive)) {
                     QHash<int, QString> bookNames;
                     {
                         QSqlQuery bq(db);
@@ -3655,12 +3738,12 @@ QString Module::lookupInCommentaries(const QString &word, const QString &strongN
                     QSqlQuery q(db);
                     q.prepare(QStringLiteral(
                                   "SELECT book, chapter, verse, text FROM verses WHERE %1 "
-                                  "ORDER BY book, chapter, verse LIMIT 40")
+                                  "ORDER BY book, chapter, verse LIMIT 8")
                                   .arg(where.join(QStringLiteral(" OR "))));
                     for (const QString &pat : patterns)
                         q.addBindValue(pat);
                     if (q.exec()) {
-                        while (q.next() && total < 12) {
+                        while (q.next() && total < 8) {
                             const int b = q.value(0).toInt();
                             const int c = q.value(1).toInt();
                             const int v = q.value(2).toInt();
@@ -3687,9 +3770,8 @@ QString Module::lookupInCommentaries(const QString &word, const QString &strongN
                         }
                     }
                 }
-                db.close();
+                // keep open
             }
-            QSqlDatabase::removeDatabase(conn);
             if (!section.isEmpty()) {
                 if (!combined.isEmpty())
                     combined += QStringLiteral(
