@@ -94,7 +94,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("StronexBible"));
     QApplication::setApplicationName(QStringLiteral("StronexBible"));
-    QApplication::setApplicationVersion(QStringLiteral("1.7.29"));
+    QApplication::setApplicationVersion(QStringLiteral("1.7.30"));
     QApplication::setApplicationDisplayName(QString::fromUtf8("StronexBible"));
     QLocale::setDefault(QLocale(QLocale::Russian, QLocale::Russia));
 
@@ -103,6 +103,19 @@ int main(int argc, char *argv[])
     applyShellTheme();
 
     loadBundledFonts();
+
+    // Единый шрифт для русского текста во всём приложении (меню, диалоги,
+    // списки, библиотека и окна чтения) — чтобы части интерфейса не
+    // выглядели набранными разными шрифтами.
+    {
+        QFont appFont = QApplication::font();
+        appFont.setFamilies({QStringLiteral("Noto Serif"),
+                             QStringLiteral("Gentium Plus"),
+                             QStringLiteral("Noto Serif Hebrew"),
+                             QStringLiteral("FreeSerif"),
+                             QStringLiteral("DejaVu Serif")});
+        QApplication::setFont(appFont);
+    }
 
     if (!QSqlDatabase::isDriverAvailable("QSQLITE")) {
         QMessageBox::critical(nullptr,
