@@ -984,17 +984,23 @@ static QString makeInterlinearChip(const QString &orig, const QString &gloss,
               .arg(morphDisplay.toHtmlEscaped());
 
     // Только одинарные кавычки в атрибутах — чтобы " в тексте не ломал HTML
+    QString glossPlain = gloss;
+    {
+        static const QRegularExpression reTags(QStringLiteral("<[^>]+>"));
+        glossPlain.replace(reTags, QString());
+        glossPlain = glossPlain.simplified();
+    }
     return QStringLiteral(
                "<span style='margin:0 14px 0 0;'>"
                "<a href='%1' title='%2' style='text-decoration:none;cursor:pointer'>"
                "<span style='font-size:18px;font-weight:600;color:%6;'>%3</span>"
-               " <span style='font-size:15px;color:#1a120a;'>%4</span>"
+               " <span style='font-size:15px;font-weight:400;color:#1a120a;'>%4</span>"
                "%5%7"
                "</a></span> ")
         .arg(hrefStr.toHtmlEscaped(),
              title.toHtmlEscaped(),
              orig.toHtmlEscaped(),
-             gloss.toHtmlEscaped(),
+             glossPlain.toHtmlEscaped(),
              strongPart,
              isRed ? QStringLiteral("#b71c1c") : QStringLiteral("#c62828"),
              morphPart);
@@ -1129,13 +1135,13 @@ static QString annotatePlainInterlinear(const QString &text)
                            .arg(tok.toHtmlEscaped());
             } else if (isCyrillicToken(tok)) {
                 // кириллица без исходника — показываем как обычный текст
-                out << QStringLiteral("<span style=\"color:#1a120a;font-size:20px;font-weight:600;\">%1</span> ")
+                out << QStringLiteral("<span style=\"color:#1a120a;font-size:15px;font-weight:400;\">%1</span> ")
                            .arg(tok.toHtmlEscaped());
             }
             ++i;
         }
     }
-    return QStringLiteral("<div style='font-size:19px; line-height:2.1;'>")
+    return QStringLiteral("<div style='font-size:15px;font-weight:400;line-height:2.1;'>")
         + out.join(QString())
         + QStringLiteral("</div>");
 }
@@ -3549,27 +3555,37 @@ QString Module::lookupInDictionaries(const QString &topicIn)
  *  (например, лингвистический и экзегетический ключ к греческому НЗ). */
 QString Module::lookupInCommentaries(const QString &word, const QString &strongNum)
 {
+    static QHash<QString, QString> s_cache;
+    static QStringList s_cacheKeys;
+
     QStringList patterns;
     const QString strongNorm = normalizeStrongNum(strongNum);
-    if (!strongNorm.isEmpty()) {
-        for (const QString &v : dictionaryTopicVariants(strongNorm))
-            patterns << QStringLiteral("%S:") + v + QStringLiteral("%");
-    }
     const QString w = word.trimmed();
-    if (!w.isEmpty()) {
+    const QString cacheKey = QStringLiteral("%1|%2").arg(strongNorm, w);
+    if (s_cache.contains(cacheKey))
+        return s_cache.value(cacheKey);
+
+    // Если есть номер Стронга — ищем только по нему (быстро и точнее).
+    // Широкий LIKE по греческой форме — только когда Стронга нет.
+    if (!strongNorm.isEmpty()) {
+        for (const QString &v : dictionaryTopicVariants(strongNorm)) {
+            patterns << QStringLiteral("%S:") + v + QStringLiteral("%");
+            patterns << QStringLiteral("%(") + v + QStringLiteral(")%");
+            patterns << QStringLiteral("%") + v + QStringLiteral("%");
+        }
+    } else if (!w.isEmpty()) {
         QStringList wordVars;
         wordVars << w << w.toLower() << w.toUpper();
         const QString stripped = dictionaryFormNorm(w);
         if (!stripped.isEmpty()) {
             wordVars << stripped;
-            // без конечной сигмы
             QString noFinalSigma = stripped;
             noFinalSigma.replace(QChar(0x03C2), QChar(0x03C3));
             wordVars << noFinalSigma;
         }
         wordVars.removeDuplicates();
         for (const QString &v : wordVars) {
-            if (v.size() < 2)
+            if (v.size() < 3)
                 continue;
             patterns << QStringLiteral("%") + v + QStringLiteral("%");
         }
@@ -3644,7 +3660,7 @@ QString Module::lookupInCommentaries(const QString &word, const QString &strongN
                     for (const QString &pat : patterns)
                         q.addBindValue(pat);
                     if (q.exec()) {
-                        while (q.next() && total < 20) {
+                        while (q.next() && total < 12) {
                             const int b = q.value(0).toInt();
                             const int c = q.value(1).toInt();
                             const int v = q.value(2).toInt();
@@ -3683,6 +3699,11 @@ QString Module::lookupInCommentaries(const QString &word, const QString &strongN
                     "Комментарии и ключи</div>") + section;
             }
         }
+    }
+    s_cache.insert(cacheKey, combined);
+    s_cacheKeys.append(cacheKey);
+    while (s_cacheKeys.size() > 200) {
+        s_cache.remove(s_cacheKeys.takeFirst());
     }
     return combined;
 }

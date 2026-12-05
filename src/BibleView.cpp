@@ -4025,8 +4025,9 @@ void BibleView::onAnchorClicked(const QUrl &url)
     // 2) затем номер Стронга
     if (html.isEmpty() && !strong.isEmpty())
         html = Module::lookupInDictionaries(strong);
-    // 2б) слово/номер в комментариях и лингвистических ключах (греческий ключ НЗ)
-    {
+    // 2б) ключи/комментарии: при наличии Стронга или если словари пусты
+    // (полный LIKE по всем комментариям на каждый клик сильно тормозит)
+    if (!strong.isEmpty() || html.isEmpty()) {
         const QString inCommentaries = Module::lookupInCommentaries(word, strong);
         if (!inCommentaries.isEmpty()) {
             if (!html.isEmpty())
