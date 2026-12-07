@@ -1960,9 +1960,8 @@ BibleView::BibleView(QWidget *parent)
     searchLayout->addSpacing(10);
     m_searchEdit = new QLineEdit(this);
     m_searchEdit->setPlaceholderText(QString());
-    m_searchEdit->setMaximumWidth(200);
-    m_searchEdit->setMinimumWidth(120);
-    m_searchEdit->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_searchEdit->setMinimumWidth(180);
+    m_searchEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_searchEdit->setStyleSheet(QStringLiteral(
         "QLineEdit {"
         "  color: #ffffff;"
@@ -1974,7 +1973,7 @@ BibleView::BibleView(QWidget *parent)
         "  selection-color: #ffffff;"
         "}"
     ));
-    searchLayout->addWidget(m_searchEdit, 0);
+    searchLayout->addWidget(m_searchEdit, 1);
 
     // Белая непрозрачная подсказка поверх поля (пока пусто)
     {
@@ -2028,7 +2027,7 @@ BibleView::BibleView(QWidget *parent)
     connect(searchBtn, &QPushButton::clicked, this, &BibleView::onSearch);
     connect(m_searchEdit, &QLineEdit::returnPressed, this, &BibleView::onSearch);
 
-    searchLayout->addStretch();
+    // Поле поиска растягивается — «Найти» у правого края, над A+
     mainLayout->addLayout(searchLayout);
 
     // Восстановить Σ / ¶ / 🔍 после создания кнопок
@@ -2100,9 +2099,18 @@ BibleView::BibleView(QWidget *parent)
     auto *fontPlus = new QPushButton("A+", this);
     fontPlus->setFixedWidth(36);
     m_fontLabel = new QLabel("13", this);
-    navLayout->addWidget(fontMinus);
-    navLayout->addWidget(m_fontLabel);
-    navLayout->addWidget(fontPlus);
+    m_fontLabel->setAlignment(Qt::AlignCenter);
+    m_fontLabel->setFixedWidth(28);
+    m_fontLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    // Плотный блок A− · размер · A+ (без разъезда)
+    auto *fontBox = new QWidget(this);
+    auto *fontLay = new QHBoxLayout(fontBox);
+    fontLay->setContentsMargins(0, 0, 0, 0);
+    fontLay->setSpacing(2);
+    fontLay->addWidget(fontMinus);
+    fontLay->addWidget(m_fontLabel);
+    fontLay->addWidget(fontPlus);
+    navLayout->addWidget(fontBox);
     connect(fontMinus, &QPushButton::clicked, this, &BibleView::onFontSmaller);
     connect(fontPlus, &QPushButton::clicked, this, &BibleView::onFontBigger);
 
