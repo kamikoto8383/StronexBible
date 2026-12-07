@@ -70,6 +70,8 @@
 #include <QGuiApplication>
 #include <QAction>
 #include <QTextCursor>
+#include <QTextFragment>
+#include <QTextBlock>
 #include <QScrollBar>
 #include <QScreen>
 #include <QTextEdit>
@@ -119,7 +121,10 @@ static void savePanelState(BibleView *view)
 }
 
 #include <QKeyEvent>
+#include <QCloseEvent>
 #include <QTextCursor>
+#include <QTextFragment>
+#include <QTextBlock>
 #include <QScrollBar>
 #include <QScreen>
 #include <QTextEdit>
@@ -937,25 +942,46 @@ static QString stripStrongNums(const QString &html)
     if (html.isEmpty())
         return html;
     QString out = html;
-    // кликабельные ссылки strong.local / strong:
+
+    // ВАЖНО: никогда не трогаем голые цифры и <sup>1</sup> — это номера стихов.
+    // Удаляем только номера Стронга: G/H + цифры, ссылки strong, теги <S>.
+
+    // 1) ссылки на Стронг (strong.local / strong: / s:)
     {
         static const QRegularExpression reLink(
-            QStringLiteral("<a\\b[^>]*href\\s*=\\s*['\"][^'\"]*strong[^'\"]*['\"][^>]*>.*?</a>"),
+            QStringLiteral(R"(<a\b[^>]*href\s*=\s*['"][^'"]*(?:strong\.local|strong:|/strong)[^'"]*['"][^>]*>.*?</a>)"),
             QRegularExpression::CaseInsensitiveOption
                 | QRegularExpression::DotMatchesEverythingOption);
         out.replace(reLink, QString());
     }
-    // красные span подстрочника с номером
+
+    // 2) MyBible <S>G1234</S> или <S>1234</S> — только тег S (не <sup>)
     {
-        static const QRegularExpression reSpan(
-            QStringLiteral("<span[^>]*>\\s*[GHgh]\\s*[0-9]{1,5}[a-z]?\\s*</span>"),
+        static const QRegularExpression reS(
+            QStringLiteral(R"(<S\b[^>]*>\s*[GHgh]?\s*[0-9]{1,5}[a-z]?\s*</S\s*>)"),
             QRegularExpression::CaseInsensitiveOption);
-        out.replace(reSpan, QString());
+        out.replace(reS, QString());
     }
-    // голые G1234 / H7225 (не внутри тегов)
+
+    // 3) span/sup/font ТОЛЬКО если внутри есть буква G или H + номер
+    //    (без буквы — это номер стиха в <sup>1</sup>, не трогаем)
+    {
+        static const QRegularExpression reSup(
+            QStringLiteral(R"(<(?:span|sup|font)\b[^>]*>\s*[GHgh]\s*[0-9]{1,5}[a-z]?\s*</(?:span|sup|font)\s*>)"),
+            QRegularExpression::CaseInsensitiveOption);
+        out.replace(reSup, QString());
+    }
+
+    // 4) S:G1234 / S:H7225 (не голые цифры)
+    out.replace(QRegularExpression(
+                    QStringLiteral(R"(\bS:\s*[GHgh]\s*[0-9]{1,5}[a-z]?\b)"),
+                    QRegularExpression::CaseInsensitiveOption),
+                QString());
+
+    // 5) голые G1234 / H7225 и (G5319) / [H7225] — буква G/H обязательна
     {
         static const QRegularExpression reBare(
-            QStringLiteral(R"(([GHgh])\s*([0-9]{1,5})([a-z](?![0-9]))?)"),
+            QStringLiteral(R"((?:\[\s*|\(\s*)?([GHgh])\s*([0-9]{1,5})([a-z](?![0-9]))?(?:\s*\]|\s*\))?)"),
             QRegularExpression::UseUnicodePropertiesOption);
         QString rebuilt;
         int pos = 0;
@@ -966,10 +992,12 @@ static QString stripStrongNums(const QString &html)
             const int to = int(m.capturedEnd());
             if (from < pos)
                 continue;
+            // не трогаем внутри атрибутов тегов
             const int lastLt = out.lastIndexOf(QLatin1Char('<'), from);
             const int lastGt = out.lastIndexOf(QLatin1Char('>'), from);
             if (lastLt > lastGt) {
-                // внутри тега — не трогаем
+                rebuilt += out.mid(pos, to - pos);
+                pos = to;
                 continue;
             }
             rebuilt += out.mid(pos, from - pos);
@@ -978,10 +1006,11 @@ static QString stripStrongNums(const QString &html)
         rebuilt += out.mid(pos);
         out = rebuilt;
     }
-    // (  ) пустые скобки после вырезания
-    out.replace(QRegularExpression(QStringLiteral("\\(\\s*\\)")), QString());
-    out.replace(QRegularExpression(QStringLiteral("\\[\\s*\\]")), QString());
-    out.replace(QRegularExpression(QStringLiteral(" {2,}")), QStringLiteral(" "));
+
+    // пустые скобки после вырезания — только совсем пустые
+    out.replace(QRegularExpression(QStringLiteral(R"(\(\s*\))")), QString());
+    out.replace(QRegularExpression(QStringLiteral(R"(\[\s*\])")), QString());
+    out.replace(QRegularExpression(QStringLiteral(R"( {2,})")), QStringLiteral(" "));
     return out;
 }
 
@@ -1290,6 +1319,18 @@ public:
         m_externalAnchorHandler = handler;
     }
 
+    void setOnClosed(const std::function<void()> &cb)
+    {
+        m_onClosed = cb;
+    }
+
+    void closeEvent(QCloseEvent *event) override
+    {
+        if (m_onClosed)
+            m_onClosed();
+        QMainWindow::closeEvent(event);
+    }
+
     bool takeNestedRequest()
     {
         const bool v = m_nestedRequest;
@@ -1297,6 +1338,31 @@ public:
     }
 
     bool isNestedRequest() const { return m_nestedRequest; }
+
+    void setShowStrongNums(bool on)
+    {
+        m_showStrongNums = on;
+        // Только обновить текст, если Справка УЖЕ открыта.
+        // Не вызывать show/raise — иначе Σ снова всплывает закрытое окно.
+        if (m_browser && isVisible())
+            refreshContentOnly();
+    }
+
+    void refreshContentOnly()
+    {
+        if (!m_browser)
+            return;
+        setWindowTitle(m_currentTitle.isEmpty() ? QString::fromUtf8("Справка") : m_currentTitle);
+        applyPaperStyle();
+        QString body = linkifyBibleRefs(m_currentHtml);
+        if (m_showStrongNums)
+            body = linkifyStrongNums(body);
+        else
+            body = stripStrongNums(body);
+        m_browser->setHtml(wrapHtml(body));
+        if (m_backBtn)
+            m_backBtn->setEnabled(!m_history.isEmpty());
+    }
 
     void setHtml(const QString &html)
     {
@@ -1585,14 +1651,7 @@ private:
 
     void applyPage()
     {
-        if (!m_browser)
-            return;
-        setWindowTitle(m_currentTitle.isEmpty() ? QString::fromUtf8("Справка") : m_currentTitle);
-        applyPaperStyle();
-        const QString linked = linkifyStrongNums(linkifyBibleRefs(m_currentHtml));
-        m_browser->setHtml(wrapHtml(linked));
-        if (m_backBtn)
-            m_backBtn->setEnabled(!m_history.isEmpty());
+        refreshContentOnly();
         if (!isVisible())
             show();
         raise();
@@ -1609,6 +1668,7 @@ private:
     QList<QPair<QString, QString>> m_history;
     QString m_currentTitle;
     QString m_currentHtml;
+    bool m_showStrongNums = false;
     bool m_isCommentaryMode = false;
     QString m_commentHeader;
     QVector<QPair<QString, QString>> m_commentSections;
@@ -1617,6 +1677,7 @@ private:
     QString m_filterDialogTitle;
     std::function<QString(const QString &)> m_sectionLoader;
     std::function<void(const QUrl &)> m_externalAnchorHandler;
+    std::function<void()> m_onClosed;
     bool m_nestedRequest = false;
 };
 
@@ -1821,10 +1882,165 @@ BibleView::BibleView(QWidget *parent)
     m_moduleLabel = new QLabel(QString::fromUtf8("Модуль не выбран"), this);
     m_moduleLabel->setStyleSheet("font-weight: 600;");
     topLayout->addWidget(m_moduleLabel, 1);
-    m_loadBtn = new QPushButton(QString::fromUtf8("Выбрать книгу…"), this);
-    topLayout->addWidget(m_loadBtn);
-    connect(m_loadBtn, &QPushButton::clicked, this, &BibleView::requestLoadModule);
     mainLayout->addLayout(topLayout);
+
+    // Поиск + выбрать книгу + значки (порядок: книга, значки, поиск)
+    auto *searchLayout = new QHBoxLayout;
+    searchLayout->setSpacing(4);
+
+    m_loadBtn = new QPushButton(QString::fromUtf8("Выбрать книгу…"), this);
+    searchLayout->addWidget(m_loadBtn);
+    connect(m_loadBtn, &QPushButton::clicked, this, &BibleView::requestLoadModule);
+
+    searchLayout->addSpacing(4);
+    m_strongBtn = new QPushButton(QString::fromUtf8("Σ"), this);
+    m_strongBtn->setCheckable(true);
+    m_strongBtn->setChecked(false);
+    m_strongBtn->setFixedSize(28, 28);
+    m_strongBtn->setMaximumWidth(28);
+    m_strongBtn->setToolTip(QString::fromUtf8("Показать / скрыть номера Стронга (G/H)"));
+    m_strongBtn->setStyleSheet(QStringLiteral(
+        "QPushButton {"
+        "  font-weight:800; font-size:15px; border-radius:5px;"
+        "  border:1px solid #5a6a8a; background:#3a4560; color:#a8b8d0;"
+        "}"
+        "QPushButton:checked {"
+        "  background:#1e88e5; color:#ffffff; border:1px solid #64b5f6;"
+        "}"
+        "QPushButton:hover { background:#4a5a7a; color:#e3f2fd; }"
+        "QPushButton:checked:hover { background:#2196f3; color:#ffffff; }"
+        "}"));
+    searchLayout->addWidget(m_strongBtn);
+    connect(m_strongBtn, &QPushButton::toggled, this, &BibleView::onToggleStrongNums);
+
+    searchLayout->addSpacing(3);
+    m_paraBtn = new QPushButton(QString::fromUtf8("¶"), this);
+    m_paraBtn->setCheckable(true);
+    m_paraBtn->setChecked(false);
+    m_paraBtn->setFixedSize(28, 28);
+    m_paraBtn->setMaximumWidth(28);
+    m_paraBtn->setToolTip(QString::fromUtf8(
+        "Абзацы: скобки у смысловых блоков (Синодальный). Клик по скобке — схема и смысл"));
+    m_paraBtn->setStyleSheet(QStringLiteral(
+        "QPushButton {"
+        "  font-weight:800; font-size:15px; border-radius:5px;"
+        "  border:1px solid #7e57c2; background:#4a3a60; color:#d1c4e9;"
+        "}"
+        "QPushButton:checked {"
+        "  background:#8e24aa; color:#ffffff; border:1px solid #ce93d8;"
+        "}"
+        "QPushButton:hover { background:#5e4a78; color:#f3e5f5; }"
+        "QPushButton:checked:hover { background:#9c27b0; color:#ffffff; }"
+        "}"));
+    searchLayout->addWidget(m_paraBtn);
+    connect(m_paraBtn, &QPushButton::toggled, this, &BibleView::onToggleParagraphs);
+
+    searchLayout->addSpacing(3);
+    m_lupaBtn = new QPushButton(QString::fromUtf8("🔍"), this);
+    m_lupaBtn->setCheckable(true);
+    m_lupaBtn->setChecked(false);
+    m_lupaBtn->setFixedSize(28, 28);
+    m_lupaBtn->setMaximumWidth(28);
+    m_lupaBtn->setToolTip(QString::fromUtf8(
+        "Лупа у стихов: сравнение переводов, комментарии (Синодальный)"));
+    m_lupaBtn->setStyleSheet(QStringLiteral(
+        "QPushButton {"
+        "  font-weight:800; font-size:13px; border-radius:5px;"
+        "  border:1px solid #c47a20; background:#5a4030; color:#ffcc80;"
+        "}"
+        "QPushButton:checked {"
+        "  background:#ef6c00; color:#ffffff; border:1px solid #ffb74d;"
+        "}"
+        "QPushButton:hover { background:#6d4c3a; color:#ffe0b2; }"
+        "QPushButton:checked:hover { background:#f57c00; color:#ffffff; }"
+        "}"));
+    searchLayout->addWidget(m_lupaBtn);
+    connect(m_lupaBtn, &QPushButton::toggled, this, &BibleView::onToggleLupa);
+
+    searchLayout->addSpacing(10);
+    m_searchEdit = new QLineEdit(this);
+    m_searchEdit->setPlaceholderText(QString());
+    m_searchEdit->setMaximumWidth(200);
+    m_searchEdit->setMinimumWidth(120);
+    m_searchEdit->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_searchEdit->setStyleSheet(QStringLiteral(
+        "QLineEdit {"
+        "  color: #ffffff;"
+        "  background-color: rgba(0,0,0,40%);"
+        "  border: 1px solid #666666;"
+        "  border-radius: 3px;"
+        "  padding: 4px 8px;"
+        "  selection-background-color: #5a7aaa;"
+        "  selection-color: #ffffff;"
+        "}"
+    ));
+    searchLayout->addWidget(m_searchEdit, 0);
+
+    // Белая непрозрачная подсказка поверх поля (пока пусто)
+    {
+        auto *hint = new QLabel(QString::fromUtf8("Поиск"), m_searchEdit);
+        hint->setObjectName(QStringLiteral("searchHint"));
+        hint->setStyleSheet(QStringLiteral(
+            "QLabel#searchHint {"
+            "  color: #ffffff;"
+            "  background: transparent;"
+            "  padding-left: 8px;"
+            "  font-size: 13px;"
+            "}"
+        ));
+        hint->setAttribute(Qt::WA_TransparentForMouseEvents);
+        hint->setGeometry(0, 0, m_searchEdit->width(), m_searchEdit->height());
+        auto reposition = [hint](QLineEdit *edit) {
+            if (!hint || !edit) return;
+            hint->setGeometry(2, 0, qMax(10, edit->width() - 4), edit->height());
+            hint->setVisible(edit->text().isEmpty());
+        };
+        m_searchEdit->installEventFilter(this);
+        QObject::connect(m_searchEdit, &QLineEdit::textChanged, this, [hint](const QString &t) {
+            if (hint) hint->setVisible(t.isEmpty());
+        });
+        QTimer::singleShot(0, m_searchEdit, [m_searchEdit = m_searchEdit, hint, reposition]() {
+            reposition(m_searchEdit);
+        });
+        m_searchEdit->setProperty("hasSearchHint", true);
+        hint->raise();
+    }
+
+    auto *clearFieldBtn = new QPushButton(QString::fromUtf8("✕"), this);
+    clearFieldBtn->setFixedSize(28, 28);
+    clearFieldBtn->setToolTip(QString::fromUtf8("Очистить поле поиска"));
+    clearFieldBtn->setStyleSheet(QStringLiteral(
+        "QPushButton {"
+        "  font-size: 12px;"
+        "  padding: 0;"
+        "  min-width: 28px;"
+        "}"
+    ));
+    searchLayout->addWidget(clearFieldBtn);
+    connect(clearFieldBtn, &QPushButton::clicked, this, [this]() {
+        if (m_searchEdit)
+            m_searchEdit->clear();
+        onClearSearchResults();
+    });
+
+    auto *searchBtn = new QPushButton(QString::fromUtf8("Найти"), this);
+    searchLayout->addWidget(searchBtn);
+    connect(searchBtn, &QPushButton::clicked, this, &BibleView::onSearch);
+    connect(m_searchEdit, &QLineEdit::returnPressed, this, &BibleView::onSearch);
+
+    searchLayout->addStretch();
+    mainLayout->addLayout(searchLayout);
+
+    // Восстановить Σ / ¶ / 🔍 после создания кнопок
+    {
+        const bool show = appSettings().value(QStringLiteral("ui/showStrongNums"), false).toBool();
+        m_showStrongNums = show;
+        if (m_strongBtn) {
+            m_strongBtn->blockSignals(true);
+            m_strongBtn->setChecked(show);
+            m_strongBtn->blockSignals(false);
+        }
+
 
     // Навигация
     auto *navLayout = new QHBoxLayout;
@@ -1890,65 +2106,15 @@ BibleView::BibleView(QWidget *parent)
     connect(fontMinus, &QPushButton::clicked, this, &BibleView::onFontSmaller);
     connect(fontPlus, &QPushButton::clicked, this, &BibleView::onFontBigger);
 
-    navLayout->addSpacing(6);
-    m_strongBtn = new QPushButton(QString::fromUtf8("Σ"), this);
-    m_strongBtn->setCheckable(true);
-    m_strongBtn->setChecked(true);
-    m_strongBtn->setFixedSize(28, 28);
-    m_strongBtn->setMaximumWidth(28);
-    m_strongBtn->setToolTip(QString::fromUtf8("Показать / скрыть номера Стронга (G/H)"));
-    m_strongBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  font-weight:800; font-size:15px; border-radius:5px;"
-        "  border:1px solid #5a6a8a; background:#3a4560; color:#a8b8d0;"
-        "}"
-        "QPushButton:checked {"
-        "  background:#1e88e5; color:#ffffff; border:1px solid #64b5f6;"
-        "}"
-        "QPushButton:hover {"
-        "  background:#4a5a7a; color:#e3f2fd;"
-        "}"
-        "QPushButton:checked:hover {"
-        "  background:#2196f3; color:#ffffff;"
-        "}"));
-    navLayout->addWidget(m_strongBtn);
-    connect(m_strongBtn, &QPushButton::toggled, this, &BibleView::onToggleStrongNums);
-
-    navLayout->addSpacing(4);
-    m_paraBtn = new QPushButton(QString::fromUtf8("¶"), this);
-    m_paraBtn->setCheckable(true);
-    m_paraBtn->setChecked(false);
-    m_paraBtn->setFixedSize(28, 28);
-    m_paraBtn->setMaximumWidth(28);
-    m_paraBtn->setToolTip(QString::fromUtf8(
-        "Абзацы: скобки у смысловых блоков (Синодальный). Клик по скобке — схема и смысл"));
-    m_paraBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  font-weight:800; font-size:15px; border-radius:5px;"
-        "  border:1px solid #7e57c2; background:#4a3a60; color:#d1c4e9;"
-        "}"
-        "QPushButton:checked {"
-        "  background:#8e24aa; color:#ffffff; border:1px solid #ce93d8;"
-        "}"
-        "QPushButton:hover { background:#5e4a78; color:#f3e5f5; }"
-        "QPushButton:checked:hover { background:#9c27b0; color:#ffffff; }"
-        "}"));
-    navLayout->addWidget(m_paraBtn);
-    connect(m_paraBtn, &QPushButton::toggled, this, &BibleView::onToggleParagraphs);
-
     navLayout->addStretch();
     mainLayout->addLayout(navLayout);
 
     connect(m_prevBtn, &QPushButton::clicked, this, &BibleView::onPrevChapter);
     connect(m_nextBtn, &QPushButton::clicked, this, &BibleView::onNextChapter);
-    {
-        const bool show = appSettings().value(QStringLiteral("ui/showStrongNums"), true).toBool();
-        m_showStrongNums = show;
-        if (m_strongBtn) {
-            m_strongBtn->blockSignals(true);
-            m_strongBtn->setChecked(show);
-            m_strongBtn->blockSignals(false);
-        }
+    connect(m_verseCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &BibleView::onVerseChanged);
+
+
         const bool para = appSettings().value(QStringLiteral("ui/showParagraphs"), false).toBool();
         m_showParagraphs = para;
         if (m_paraBtn) {
@@ -1956,82 +2122,14 @@ BibleView::BibleView(QWidget *parent)
             m_paraBtn->setChecked(para);
             m_paraBtn->blockSignals(false);
         }
+        const bool lupa = appSettings().value(QStringLiteral("ui/showLupa"), false).toBool();
+        m_showLupa = lupa;
+        if (m_lupaBtn) {
+            m_lupaBtn->blockSignals(true);
+            m_lupaBtn->setChecked(lupa);
+            m_lupaBtn->blockSignals(false);
+        }
     }
-    connect(m_verseCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, &BibleView::onVerseChanged);
-
-
-    // Поиск
-    auto *searchLayout = new QHBoxLayout;
-    m_searchEdit = new QLineEdit(this);
-    // Системный placeholder часто полупрозрачный — рисуем свою яркую подсказку
-    m_searchEdit->setPlaceholderText(QString());
-    m_searchEdit->setStyleSheet(QStringLiteral(
-        "QLineEdit {"
-        "  color: #ffffff;"
-        "  background-color: rgba(0,0,0,40%);"
-        "  border: 1px solid #666666;"
-        "  border-radius: 3px;"
-        "  padding: 4px 8px;"
-        "  selection-background-color: #5a7aaa;"
-        "  selection-color: #ffffff;"
-        "}"
-    ));
-    searchLayout->addWidget(m_searchEdit, 1);
-
-    // Белая непрозрачная подсказка поверх поля (пока пусто)
-    {
-        auto *hint = new QLabel(QString::fromUtf8("Поиск"), m_searchEdit);
-        hint->setObjectName(QStringLiteral("searchHint"));
-        hint->setStyleSheet(QStringLiteral(
-            "QLabel#searchHint {"
-            "  color: #ffffff;"
-            "  background: transparent;"
-            "  padding-left: 8px;"
-            "  font-size: 13px;"
-            "}"
-        ));
-        hint->setAttribute(Qt::WA_TransparentForMouseEvents);
-        hint->setGeometry(0, 0, m_searchEdit->width(), m_searchEdit->height());
-        auto reposition = [hint](QLineEdit *edit) {
-            if (!hint || !edit) return;
-            hint->setGeometry(2, 0, qMax(10, edit->width() - 4), edit->height());
-            hint->setVisible(edit->text().isEmpty());
-        };
-        m_searchEdit->installEventFilter(this);
-        QObject::connect(m_searchEdit, &QLineEdit::textChanged, this, [hint](const QString &t) {
-            if (hint) hint->setVisible(t.isEmpty());
-        });
-        QTimer::singleShot(0, m_searchEdit, [m_searchEdit = m_searchEdit, hint, reposition]() {
-            reposition(m_searchEdit);
-        });
-        m_searchEdit->setProperty("hasSearchHint", true);
-        hint->raise();
-    }
-
-    // Маленькая кнопка очистки поля поиска
-    auto *clearFieldBtn = new QPushButton(QString::fromUtf8("✕"), this);
-    clearFieldBtn->setFixedSize(28, 28);
-    clearFieldBtn->setToolTip(QString::fromUtf8("Очистить поле поиска"));
-    clearFieldBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  font-size: 12px;"
-        "  padding: 0;"
-        "  min-width: 28px;"
-        "}"
-    ));
-    searchLayout->addWidget(clearFieldBtn);
-    connect(clearFieldBtn, &QPushButton::clicked, this, [this]() {
-        if (m_searchEdit)
-            m_searchEdit->clear();
-        onClearSearchResults();
-    });
-
-    auto *searchBtn = new QPushButton(QString::fromUtf8("Найти"), this);
-    searchLayout->addWidget(searchBtn);
-    connect(searchBtn, &QPushButton::clicked, this, &BibleView::onSearch);
-    connect(m_searchEdit, &QLineEdit::returnPressed, this, &BibleView::onSearch);
-    mainLayout->addLayout(searchLayout);
 
 
 
@@ -2522,46 +2620,109 @@ void BibleView::revealTextSnippet(const QString &snippet)
 
 void BibleView::revealParallelVerse(int book, int chapter, int verse)
 {
-    if (!m_textView || !m_module || verse < 1)
+    Q_UNUSED(book);
+    Q_UNUSED(chapter);
+    if (!m_textView || verse < 1)
         return;
-
-    m_textView->scrollToAnchor(QStringLiteral("v%1").arg(verse));
-
-    QString verseText = m_module->getVerseText(book, chapter, verse);
-    verseText = verseText.trimmed().simplified();
-    {
-        const QString lead = QString::number(verse);
-        if (verseText.startsWith(lead)) {
-            verseText = verseText.mid(lead.size());
-            if (verseText.startsWith(QLatin1Char('.')) || verseText.startsWith(QLatin1Char(')'))
-                || verseText.startsWith(QLatin1Char(':')))
-                verseText = verseText.mid(1);
-            verseText = verseText.trimmed();
-        }
-    }
-    if (verseText.isEmpty())
-        return;
-
-    QString needle = verseText;
-    if (needle.length() > 120)
-        needle = needle.left(120);
 
     QTextDocument *doc = m_textView->document();
     if (!doc)
         return;
 
-    QTextCursor found = doc->find(needle, 0);
-    if (found.isNull() && needle.length() > 40)
-        found = doc->find(needle.left(40), 0);
-    if (found.isNull())
-        return;
+    const QString anchorName = QStringLiteral("v%1").arg(verse);
+    const QString nextAnchor = QStringLiteral("v%1").arg(verse + 1);
+
+    // 1) Найти позицию якоря стиха в документе (не через getVerseText — там может быть Стронг)
+    int startPos = -1;
+    int endPos = -1;
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (!frag.isValid())
+                continue;
+            const QTextCharFormat fmt = frag.charFormat();
+            if (!fmt.isAnchor())
+                continue;
+            const QStringList names = fmt.anchorNames();
+            for (QString n : names) {
+                if (n.startsWith(QLatin1Char('#')))
+                    n = n.mid(1);
+                if (n == anchorName && startPos < 0)
+                    startPos = frag.position();
+                if (n == nextAnchor && endPos < 0)
+                    endPos = frag.position();
+            }
+            // href v://book/ch/verse тоже бывает
+            for (const QString &href : fmt.anchorHref().isEmpty()
+                                          ? QStringList{}
+                                          : QStringList{fmt.anchorHref()}) {
+                if (href.contains(QStringLiteral("v://")) && href.endsWith(QStringLiteral("/%1").arg(verse))) {
+                    if (startPos < 0)
+                        startPos = frag.position();
+                }
+            }
+        }
+    }
+
+    // 2) Fallback: scrollToAnchor + текущий блок
+    m_textView->scrollToAnchor(anchorName);
+
+    QTextCursor found;
+    if (startPos >= 0) {
+        found = QTextCursor(doc);
+        found.setPosition(startPos);
+        if (endPos > startPos)
+            found.setPosition(endPos, QTextCursor::KeepAnchor);
+        else {
+            // до конца абзаца / несколько блоков стиха
+            found.movePosition(QTextCursor::StartOfBlock);
+            QTextCursor endc(found);
+            endc.movePosition(QTextCursor::EndOfBlock);
+            // захватить соседние блоки, пока не встретим следующий номер-якорь
+            QTextBlock b = endc.block().next();
+            int guard = 0;
+            while (b.isValid() && guard++ < 8) {
+                bool hitNext = false;
+                for (auto it = b.begin(); !it.atEnd(); ++it) {
+                    const QTextFragment frag = it.fragment();
+                    if (!frag.isValid())
+                        continue;
+                    const QTextCharFormat fmt = frag.charFormat();
+                    if (!fmt.isAnchor())
+                        continue;
+                    for (QString n : fmt.anchorNames()) {
+                        if (n.startsWith(QLatin1Char('#')))
+                            n = n.mid(1);
+                        if (n.startsWith(QLatin1Char('v')) && n != anchorName) {
+                            bool ok = false;
+                            const int vn = n.mid(1).toInt(&ok);
+                            if (ok && vn > verse)
+                                hitNext = true;
+                        }
+                    }
+                }
+                if (hitNext)
+                    break;
+                endc.setPosition(b.position() + b.length() - 1);
+                b = b.next();
+            }
+            found.setPosition(endc.position(), QTextCursor::KeepAnchor);
+        }
+    } else {
+        // якорь не найден — подсветим блок под курсором после scrollToAnchor
+        found = m_textView->textCursor();
+        found.select(QTextCursor::BlockUnderCursor);
+        if (!found.hasSelection())
+            return;
+    }
 
     QTextEdit::ExtraSelection sel;
     sel.cursor = found;
     sel.format.setBackground(QColor(255, 226, 138));
     sel.format.setForeground(QColor(26, 16, 0));
+    // Не трогаем setTextCursor с выделением на всё — только ExtraSelections
+    // (иначе QTextBrowser иногда «ломает» отрисовку номеров/ссылок)
     m_textView->setExtraSelections({sel});
-    m_textView->setTextCursor(found);
     m_textView->ensureCursorVisible();
 
     QScrollBar *sb = m_textView->verticalScrollBar();
@@ -3169,6 +3330,8 @@ void BibleView::onToggleStrongNums(bool on)
     }
     appSettings().setValue(QStringLiteral("ui/showStrongNums"), on);
     appSettings().sync();
+    if (m_wordWindow)
+        m_wordWindow->setShowStrongNums(on);
     loadChapter();
 }
 
@@ -3185,6 +3348,19 @@ void BibleView::onToggleParagraphs(bool on)
     if (on && m_module && !moduleLooksSynodal(m_module)) {
         // режим рассчитан на Синодальный — мягко предупредим в статусе через подсказку окна
     }
+    loadChapter();
+}
+
+void BibleView::onToggleLupa(bool on)
+{
+    m_showLupa = on;
+    if (m_lupaBtn && m_lupaBtn->isChecked() != on) {
+        m_lupaBtn->blockSignals(true);
+        m_lupaBtn->setChecked(on);
+        m_lupaBtn->blockSignals(false);
+    }
+    appSettings().setValue(QStringLiteral("ui/showLupa"), on);
+    appSettings().sync();
     loadChapter();
 }
 
@@ -3326,7 +3502,7 @@ void BibleView::loadChapter()
                               || type.contains(QLatin1String("concord"));
     int limit = isDictionary ? 100 : -1;
 
-    QString html = m_module->getChapterText(m_currentBook, m_currentChapter, m_lastSearchQuery, limit);
+    QString html = m_module->getChapterText(m_currentBook, m_currentChapter, m_lastSearchQuery, limit, m_showLupa);
     // Номера Стронга: показывать (кликабельно) или скрыть по кнопке Σ
     if (!isDictionary && !html.isEmpty()) {
         html = linkifyBibleRefs(html);
@@ -3627,6 +3803,23 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
     if (!m_module || book <= 0 || chapter <= 0 || verse <= 0)
         return;
 
+    // Подсветка стиха в основном окне — чтобы видеть его рядом со Справкой
+    m_currentVerse = verse;
+    if (m_verseCombo) {
+        for (int i = 0; i < m_verseCombo->count(); ++i) {
+            if (m_verseCombo->itemData(i).toInt() == verse) {
+                m_verseCombo->blockSignals(true);
+                m_verseCombo->setCurrentIndex(i);
+                m_verseCombo->blockSignals(false);
+                break;
+            }
+        }
+    }
+    revealParallelVerse(book, chapter, verse);
+    QTimer::singleShot(80, this, [this, book, chapter, verse]() {
+        revealParallelVerse(book, chapter, verse);
+    });
+
     const QString bookName = m_module->bookNameById(book);
     QString plain = m_module->getVerseText(book, chapter, verse);
     plain.replace(QRegularExpression(QStringLiteral("<[^>]+>")), QStringLiteral(" "));
@@ -3635,6 +3828,8 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
 
     // Меню после отпускания клика по ссылке — иначе QTextBrowser сразу закрывает popup
     QTimer::singleShot(0, this, [this, book, chapter, verse, bookName, plain, globalPos]() {
+        // ещё раз после открытия меню (фокус/скролл могли сбить выделение)
+        revealParallelVerse(book, chapter, verse);
         QMenu menu(this);
         // Тёмный стиль как у окна «Фильтр»
         menu.setWindowFlags(menu.windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
@@ -3672,6 +3867,15 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
         QAction *chosen = menu.exec(globalPos);
         if (!chosen)
             return;
+
+        // Сохраняем подсветку после закрытия меню и при открытии Справки
+        revealParallelVerse(book, chapter, verse);
+        QTimer::singleShot(120, this, [this, book, chapter, verse]() {
+            revealParallelVerse(book, chapter, verse);
+        });
+        QTimer::singleShot(400, this, [this, book, chapter, verse]() {
+            revealParallelVerse(book, chapter, verse);
+        });
 
         if (chosen == actCompare) {
             QStringList roots;
@@ -3793,6 +3997,10 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
                 m_wordWindow->setExternalAnchorHandler([this](const QUrl &url) {
                     onAnchorClicked(url);
                 });
+                m_wordWindow->setOnClosed([this]() {
+                    if (m_textView)
+                        m_textView->setExtraSelections({});
+                });
             }
             m_wordWindow->setFilterableContent(
                 title, header, sections, allCategory,
@@ -3906,7 +4114,7 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
                 QString txt = mod.getVerseText(bookId, chapter, verse);
                 if (txt.trimmed().isEmpty())
                     return {};
-                return linkifyStrongNums(linkifyBibleRefs(txt));
+                return linkifyBibleRefs(txt); // Стронг — только если Σ вкл (в applyPage)
             };
 
             QVector<QPair<QString, QString>> sections;
@@ -3929,6 +4137,10 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
                 m_wordWindow = new WordInfoWindow(top);
                 m_wordWindow->setExternalAnchorHandler([this](const QUrl &url) {
                     onAnchorClicked(url);
+                });
+                m_wordWindow->setOnClosed([this]() {
+                    if (m_textView)
+                        m_textView->setExtraSelections({});
                 });
             }
             m_wordWindow->setFilterableContent(
@@ -4127,7 +4339,7 @@ void BibleView::onAnchorClicked(const QUrl &url)
                          QLatin1String("style='color:#333;font-weight:600'"));
             html.replace(QLatin1String("class=\"casrc\""),
                          QLatin1String("style='color:#333;font-weight:600'"));
-            html = linkifyStrongNums(linkifyBibleRefs(html));
+            html = linkifyBibleRefs(html);
             showWordInfo(html);
             return;
         }
@@ -4530,19 +4742,29 @@ void BibleView::showWordInfo(const QString &html)
         m_wordWindow->setExternalAnchorHandler([this](const QUrl &url) {
             onAnchorClicked(url);
         });
+        m_wordWindow->setOnClosed([this]() {
+            if (m_textView)
+                m_textView->setExtraSelections({});
+        });
     }
+    m_wordWindow->setShowStrongNums(m_showStrongNums);
+    // Из окна справки — сразу чистим HTML, если Σ выкл (не только при отрисовке)
+    QString htmlOut = html;
+    if (!m_showStrongNums)
+        htmlOut = stripStrongNums(htmlOut);
     // Из окна справки (клик по ссылке/греческому) — navigateTo, история «Назад» сохраняется
     const bool nested = m_wordWindow->isNestedRequest();
-    const bool isTranslations = html.contains(QString::fromUtf8("Переводов:"));
+    const bool isTranslations = htmlOut.contains(QString::fromUtf8("Переводов:"));
     if (nested || (isTranslations && m_wordWindow->isVisible())) {
         QString title = QString::fromUtf8("Справка");
         if (isTranslations)
             title = QString::fromUtf8("Переводы");
-        else if (html.contains(QLatin1String("G")) || html.contains(QString::fromUtf8("Стронг")))
+        else if (m_showStrongNums
+                 && (htmlOut.contains(QLatin1String("G")) || htmlOut.contains(QString::fromUtf8("Стронг"))))
             title = QString::fromUtf8("Стронг / слово");
-        m_wordWindow->navigateTo(title, html);
+        m_wordWindow->navigateTo(title, htmlOut);
     } else {
-        m_wordWindow->setHtml(html);
+        m_wordWindow->setHtml(htmlOut);
     }
     // Сначала текст, потом показ — без чёрного пустого кадра
     QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);

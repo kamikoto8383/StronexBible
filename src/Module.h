@@ -65,7 +65,7 @@ public:
     QString getVerseText(int book, int chapter, int verse) const;
     /** limit < 0 — без ограничения (для словарей передаётся 100). */
     QString getChapterText(int book, int chapter, const QString &highlightQuery = QString(),
-                           int limit = -1) const;
+                           int limit = -1, bool enableVerseMenu = false) const;
     int chapterCount(int book) const;
     int verseCount(int book, int chapter) const;
     /** Реально существующие номера глав (может включать 0 — «Введение»). */

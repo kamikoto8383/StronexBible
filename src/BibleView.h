@@ -88,6 +88,7 @@ private slots:
     void showVerseMenu(int book, int chapter, int verse);
     void onToggleStrongNums(bool on);
     void onToggleParagraphs(bool on);
+    void onToggleLupa(bool on);
     void showParagraphAnalysis(int book, int chapter, int vFrom, int vTo);
 
 private:
@@ -113,8 +114,9 @@ private:
     int m_currentChapter = 1;
     int m_currentVerse = 1;
     bool m_blockSettingsSave = false;
-    bool m_showStrongNums = true;
+    bool m_showStrongNums = false;
     bool m_showParagraphs = false;
+    bool m_showLupa = false;
     QString m_lastSearchQuery;
     int m_highlightVerse = 0;
     QString m_pendingSnippet;
@@ -133,6 +135,7 @@ private:
     QPushButton *m_nextBtn = nullptr;
     QPushButton *m_strongBtn = nullptr;
     QPushButton *m_paraBtn = nullptr;
+    QPushButton *m_lupaBtn = nullptr;
     QLineEdit *m_searchEdit = nullptr;
     QListWidget *m_searchResults = nullptr;
     QListWidget *m_parallelList = nullptr;

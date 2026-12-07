@@ -1677,7 +1677,7 @@ static QString sanitizeDictionaryHtml(QString html)
     return html.trimmed();
 }
 
-QString Module::getChapterText(int book, int chapter, const QString &highlightQuery, int limit) const
+QString Module::getChapterText(int book, int chapter, const QString &highlightQuery, int limit, bool enableVerseMenu) const
 {
     if (!openDatabase())
         return {};
@@ -1744,10 +1744,11 @@ QString Module::getChapterText(int book, int chapter, const QString &highlightQu
         || m_type.toLower().contains(QLatin1String("footnote"))
         || m_type.toLower().contains(QString::fromUtf8("сноск"))
         || m_type.toLower().contains(QLatin1String("apparatus"));
-    // Лупа (меню стиха) — только в синодальных переводах
+    // Лупа — только если включена кнопкой и модуль синодальный
     const QString nameLow = m_name.toLower();
-    const bool showVerseMenu = nameLow.contains(QString::fromUtf8("синодальн"))
-        || nameLow.contains(QLatin1String("synodal"));
+    const bool showVerseMenu = enableVerseMenu
+        && (nameLow.contains(QString::fromUtf8("синодальн"))
+            || nameLow.contains(QLatin1String("synodal")));
 
     // Заголовки разделов (MyBible stories): verse → список заголовков
     QHash<int, QStringList> storyHeadings;

@@ -7,6 +7,7 @@
 #include <QStyleFactory>
 #include <QLabel>
 #include <QPushButton>
+#include <QAbstractButton>
 #include <QButtonGroup>
 #include <QFileDialog>
 #include <QMessageBox>
@@ -30,6 +31,7 @@
 #include <QEasingCurve>
 #include <QAbstractAnimation>
 #include <QEvent>
+#include <QSettings>
 
 
 
@@ -257,17 +259,39 @@ ModuleManagerDialog::ModuleManagerDialog(ModuleManager *manager, QWidget *parent
             catRow->addWidget(b);
             return b;
         };
-        makeCat(tr("Библия"), CatBible)->setChecked(true);
+        auto *btnBible = makeCat(tr("Библия"), CatBible);
+        makeCat(tr("Стронг"), CatStrong);
+        makeCat(tr("Ключи"), CatKeys);
         makeCat(tr("Словари и справочники"), CatDict);
+        makeCat(tr("Энциклопедии"), CatEncyclopedia);
+        makeCat(tr("Симфония"), CatSymphony);
         makeCat(tr("Комментарии"), CatComment);
         makeCat(tr("Толкования"), CatExposition);
         makeCat(tr("Подстрочники"), CatInterlinear);
         makeCat(tr("Сноски"), CatFootnotes);
         catRow->addStretch();
         layout->addLayout(catRow);
-        m_category = CatBible;
+
+        // Запомнить последнюю вкладку «Моя библиотека»
+        {
+            QSettings st(QSettings::IniFormat, QSettings::UserScope,
+                         QStringLiteral("StronexBible"), QStringLiteral("ui"));
+            const int saved = st.value(QStringLiteral("library/lastCategory"), CatBible).toInt();
+            QAbstractButton *btn = m_categoryGroup->button(saved);
+            if (btn) {
+                btn->setChecked(true);
+                m_category = saved;
+            } else {
+                btnBible->setChecked(true);
+                m_category = CatBible;
+            }
+        }
         connect(m_categoryGroup, &QButtonGroup::idClicked, this, [this](int id) {
             m_category = id;
+            QSettings st(QSettings::IniFormat, QSettings::UserScope,
+                         QStringLiteral("StronexBible"), QStringLiteral("ui"));
+            st.setValue(QStringLiteral("library/lastCategory"), id);
+            st.sync();
             refreshList();
         });
     }
@@ -358,14 +382,18 @@ ModuleManagerDialog::ModuleManagerDialog(ModuleManager *manager, QWidget *parent
     m_convertBtn = new QPushButton(tr("m.biblequote"), this);
     m_myBibleBtn = new QPushButton(tr("m.mybible"), this);
     m_myBibleBtn->setToolTip(tr("Импорт любого модуля MyBible (.SQLite3): Библия, словарь, симфония, комментарий"));
-    m_openBtn = new QPushButton(tr("Открыть выбранный"), this);
+    m_openBtn = new QPushButton(tr("Открыть"), this);
     m_deleteBtn = new QPushButton(tr("Удалить модуль"), this);
     auto *closeBtn = new QPushButton(tr("Закрыть"), this);
 
     btnLayout->addWidget(m_convertBtn);
     btnLayout->addWidget(m_myBibleBtn);
     btnLayout->addStretch();
-    btnLayout->addWidget(m_openBtn);
+    // «Открыть» только в «Моя библиотека», не в менеджере модулей
+    if (!managementMode)
+        btnLayout->addWidget(m_openBtn);
+    else
+        m_openBtn->hide();
     btnLayout->addWidget(m_deleteBtn);
     btnLayout->addWidget(closeBtn);
 
@@ -417,14 +445,24 @@ void ModuleManagerDialog::refreshList()
         QString catName;
         if (cat == CatBible)
             catName = QString::fromUtf8("Библия");
+        else if (cat == CatStrong)
+            catName = QString::fromUtf8("Стронг");
+        else if (cat == CatKeys)
+            catName = QString::fromUtf8("Ключи");
         else if (cat == CatDict)
             catName = QString::fromUtf8("Словарь / справочник");
+        else if (cat == CatEncyclopedia)
+            catName = QString::fromUtf8("Энциклопедия");
+        else if (cat == CatSymphony)
+            catName = QString::fromUtf8("Симфония");
         else if (cat == CatComment)
             catName = QString::fromUtf8("Комментарий");
         else if (cat == CatExposition)
             catName = QString::fromUtf8("Толкование");
         else if (cat == CatInterlinear)
             catName = QString::fromUtf8("Подстрочник");
+        else if (cat == CatFootnotes)
+            catName = QString::fromUtf8("Сноски");
         else
             catName = m->type();
         if (!tip.isEmpty())
@@ -501,99 +539,131 @@ int ModuleManagerDialog::classifyModule(Module *m)
     if (!m || !m->isValid())
         return CatAll;
 
-    // Чёткое распределение по вкладкам (конвертер не трогаем — только разбор type/имени).
     const QString type = m->type().toLower().trimmed();
     const QString name = m->name().toLower().trimmed();
-    const QString blob = name + QLatin1Char(' ') + type;
 
-    auto inType = [&](const QString &s) { return type.contains(s); };
-    auto inName = [&](const QString &s) { return name.contains(s); };
-    auto inBlob = [&](const QString &s) { return blob.contains(s); };
+    auto inType = [&](const QString &s) { return !s.isEmpty() && type.contains(s); };
+    auto inName = [&](const QString &s) { return !s.isEmpty() && name.contains(s); };
 
-    // Явный библейский текст (переводы). «…со Стронгом» — всё равно Библия.
-    const bool typeBible =
-        type.isEmpty()
-        || type == QLatin1String("bible")
-        || type == QLatin1String("text")
-        || type == QLatin1String("biblequote")
-        || (inType(QLatin1String("bible")) && !inType(QLatin1String("dict"))
-            && !inType(QLatin1String("comment")));
-
-    // Имя явно «Библия…» / синодальный перевод, но не симфония и не словарь
-    const bool nameClearlyBible =
-        (name.startsWith(QString::fromUtf8("библи"))
-         || name.startsWith(QLatin1String("bible"))
-         || (inName(QString::fromUtf8("синодальн"))
-             && !inName(QString::fromUtf8("симфон"))
-             && !inName(QString::fromUtf8("словр"))
-             && !inName(QString::fromUtf8("лексикон"))
-             && !inName(QLatin1String("lexicon"))
-             && !inName(QLatin1String("dict"))))
-        && !inName(QString::fromUtf8("симфон"))
-        && !inName(QString::fromUtf8("словр"))
-        && !inName(QString::fromUtf8("лексикон"));
-
-    // --- 1. Сноски / критический аппарат ---
-    if (inType(QLatin1String("footnote")) || inType(QString::fromUtf8("сноск"))
-        || inType(QLatin1String("apparatus")) || inType(QString::fromUtf8("аппарат"))
-        || inName(QLatin1String("footnote")) || inName(QString::fromUtf8("сноск"))
-        || inName(QString::fromUtf8("критическ")) || inName(QString::fromUtf8("аппарат")))
-        return CatFootnotes;
-
-    // --- 2. Подстрочники ---
-    if (inType(QLatin1String("interlinear")) || inType(QString::fromUtf8("подстроч"))
-        || inName(QLatin1String("interlinear")) || inName(QString::fromUtf8("подстроч")))
-        return CatInterlinear;
-
-    // --- 3. Толкования (отдельно от комментариев) ---
-    if (inType(QString::fromUtf8("толкован")) || inType(QLatin1String("exposit"))
-        || inType(QLatin1String("interpret"))
-        || inName(QString::fromUtf8("толкован")) || inName(QLatin1String("exposit")))
-        return CatExposition;
-
-    // --- 4. Комментарии ---
-    if (inType(QLatin1String("comment")) || inType(QString::fromUtf8("коммент"))
-        || inName(QString::fromUtf8("коммент")) || inName(QLatin1String("comment")))
-        return CatComment;
-    // type=notes без bible → комментарий
-    if ((inType(QLatin1String("notes")) || type == QLatin1String("notes")) && !typeBible)
-        return CatComment;
-
-    // --- 5. Словари и справочники (Библии сюда не пускаем) ---
-    // Важно: НЕ матчить «слов» из фразы «слов Иисуса» — только «словарь/словарн».
-    const bool typeDict =
-        inType(QLatin1String("dict")) || inType(QLatin1String("lexicon"))
-        || inType(QLatin1String("concord")) || inType(QString::fromUtf8("симфон"))
-        || inType(QString::fromUtf8("справ")) || inType(QString::fromUtf8("словарь"))
-        || inType(QString::fromUtf8("словар"))
-        || type == QLatin1String("strong")
-        || (inType(QLatin1String("strong")) && !typeBible && !nameClearlyBible);
+    // ---- признаки по имени (главный критерий) ----
     const bool nameDict =
         inName(QString::fromUtf8("словарь")) || inName(QString::fromUtf8("словарн"))
-        || inName(QLatin1String("dict"))
-        || inName(QString::fromUtf8("симфон")) || inName(QLatin1String("concord"))
-        || inName(QString::fromUtf8("справ")) || inName(QLatin1String("lexicon"))
-        || inName(QString::fromUtf8("лексикон")) || inName(QString::fromUtf8("дворецк"))
-        || ((!typeBible && !nameClearlyBible)
-            && (inName(QLatin1String("strong")) || inName(QString::fromUtf8("стронг"))));
+        || inName(QString::fromUtf8("заимствован")) || inName(QString::fromUtf8("редких слов"))
+        || inName(QLatin1String("dictionary"))
+        || inName(QString::fromUtf8("лексикон")) || inName(QLatin1String("lexicon"))
+        || inName(QString::fromUtf8("дворецк"));
 
-    // Имя «Библия…» / синодальный перевод — всегда во вкладку Библия (не в словари)
-    if (nameClearlyBible && !typeDict)
+    const bool nameSymphony =
+        inName(QString::fromUtf8("симфон")) || inName(QLatin1String("symphony"))
+        || inName(QLatin1String("concord")) || inName(QString::fromUtf8("конкорданс"));
+
+    const bool nameEncyclopedia =
+        inName(QString::fromUtf8("энциклопед")) || inName(QLatin1String("encyclop"))
+        || (inName(QString::fromUtf8("библейск")) && inName(QString::fromUtf8("энцик")));
+
+    const bool nameStrong =
+        (inName(QLatin1String("strong")) || inName(QString::fromUtf8("стронг"))
+         || inName(QLatin1String("thayer")) || inName(QString::fromUtf8("тайер")))
+        && !nameSymphony;
+
+    const bool nameKeys =
+        inName(QString::fromUtf8("ключ")) || inName(QString::fromUtf8("лингвист"))
+        || inName(QString::fromUtf8("экзегет")) || inName(QLatin1String("rogers"))
+        || inName(QString::fromUtf8("роджерс")) || inName(QLatin1String("linguistic"))
+        || inName(QLatin1String("exeget")) || inName(QLatin1String("morpholog"))
+        || inName(QString::fromUtf8("морфолог"));
+
+    const bool nameComment =
+        inName(QString::fromUtf8("коммент")) || inName(QLatin1String("comment"));
+
+    const bool nameExposition =
+        inName(QString::fromUtf8("толкован")) || inName(QLatin1String("exposit"));
+
+    const bool nameInterlinear =
+        inName(QString::fromUtf8("подстроч")) || inName(QLatin1String("interlinear"));
+
+    const bool nameFootnote =
+        inName(QString::fromUtf8("сноск")) || inName(QLatin1String("footnote"))
+        || inName(QString::fromUtf8("аппарат")) || inName(QString::fromUtf8("критическ"));
+
+    // Перевод Библии — узко, без общего слова «перевод»
+    const bool nameBible =
+        !nameDict && !nameSymphony && !nameEncyclopedia && !nameKeys
+        && !nameFootnote && !nameInterlinear && !nameStrong
+        && !nameComment && !nameExposition
+        && (name.startsWith(QString::fromUtf8("библи"))
+            || name.startsWith(QLatin1String("bible"))
+            || inName(QString::fromUtf8("синодальн"))
+            || inName(QString::fromUtf8("синодальный"))
+            || inName(QString::fromUtf8("радостная весть"))
+            || inName(QString::fromUtf8("новый русский"))
+            || inName(QLatin1String("nrt")) || inName(QString::fromUtf8("нрт"))
+            || inName(QString::fromUtf8("кассиан"))
+            || inName(QString::fromUtf8("юбилейное"))
+            || inName(QString::fromUtf8("современный перевод"))
+            || inName(QString::fromUtf8("для нашей жизни")));
+
+    const bool typeDict =
+        inType(QLatin1String("dict")) || inType(QLatin1String("lexicon"))
+        || inType(QString::fromUtf8("словарь")) || inType(QString::fromUtf8("словар"));
+    const bool typeComment =
+        inType(QLatin1String("comment")) || inType(QString::fromUtf8("коммент"));
+    const bool typeBible =
+        type == QLatin1String("bible") || type == QLatin1String("text")
+        || type == QLatin1String("biblequote")
+        || (inType(QLatin1String("bible")) && !typeDict && !typeComment);
+
+    // ---- порядок приоритета ----
+    if (nameFootnote || inType(QLatin1String("footnote")) || inType(QString::fromUtf8("сноск"))
+        || inType(QLatin1String("apparatus")))
+        return CatFootnotes;
+
+    if (nameInterlinear || inType(QLatin1String("interlinear"))
+        || inType(QString::fromUtf8("подстроч")))
+        return CatInterlinear;
+
+    if (nameKeys || inType(QString::fromUtf8("ключ")) || inType(QLatin1String("linguistic"))
+        || inType(QLatin1String("exeget")) || inType(QLatin1String("morph")))
+        return CatKeys;
+
+    if (nameEncyclopedia || inType(QString::fromUtf8("энциклопед"))
+        || inType(QLatin1String("encyclop")))
+        return CatEncyclopedia;
+
+    if (nameSymphony || inType(QString::fromUtf8("симфон"))
+        || inType(QLatin1String("concord")) || inType(QString::fromUtf8("конкорданс")))
+        return CatSymphony;
+
+    if (nameStrong || type == QLatin1String("strong")
+        || inType(QLatin1String("strong")) || inType(QString::fromUtf8("стронг")))
+        return CatStrong;
+
+    if (nameDict || typeDict || inType(QString::fromUtf8("справ")))
+        return CatDict;
+
+    // «Библия…» по имени — даже если type=comment
+    if (nameBible)
         return CatBible;
 
-    if (!typeBible && !nameClearlyBible && (typeDict || nameDict))
-        return CatDict;
-    if (typeDict && !typeBible && !nameClearlyBible)
-        return CatDict;
-    if ((inType(QLatin1String("dict")) || inType(QLatin1String("lexicon")))
-        && !nameClearlyBible)
-        return CatDict;
+    if (nameExposition || inType(QString::fromUtf8("толкован"))
+        || inType(QLatin1String("exposit")))
+        return CatExposition;
 
-    // --- 6. Библия (переводы) ---
-    if (typeBible || nameClearlyBible || m->isBibleText())
+    if (nameComment || typeComment
+        || ((inType(QLatin1String("notes")) || type == QLatin1String("notes")) && !typeBible))
+        return CatComment;
+
+    if (typeBible)
         return CatBible;
 
-    // Неопределённое — не кладём в словари/комментарии
+    // isBibleText только если нет словарных/комментарных признаков
+    if (m->isBibleText() && !typeDict && !typeComment && !nameDict && !nameComment)
+        return CatBible;
+
+    // Непонятное справочное — в словари, не в Библию
+    if (typeDict || inType(QLatin1String("dict")))
+        return CatDict;
+
     return CatBible;
 }
 
