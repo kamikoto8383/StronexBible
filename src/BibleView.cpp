@@ -592,6 +592,85 @@ static int canonicalBookNumber(const QString &alias)
     return 0;
 }
 
+/** Соборные послания: 0 Иаков, 1 1Пет, 2 2Пет, 3 1Ин, 4 2Ин, 5 3Ин, 6 Иуда. */
+static int generalEpistleIndex(const BookInfo &b)
+{
+    const QString n = (b.fullName + QLatin1Char(' ') + b.shortName).toLower();
+    if (n.contains(QString::fromUtf8("иудиф")) || n.contains(QString::fromUtf8("маккав")))
+        return -1;
+    if (n.contains(QString::fromUtf8("иаков")) || n.contains(QString::fromUtf8("иак.")))
+        return 0;
+    if (n.contains(QString::fromUtf8("петра")) || n.contains(QString::fromUtf8("петр."))) {
+        if (n.contains(QLatin1Char('1')) || n.contains(QString::fromUtf8("первое")))
+            return 1;
+        if (n.contains(QLatin1Char('2')) || n.contains(QString::fromUtf8("второе")))
+            return 2;
+    }
+    if (n.contains(QString::fromUtf8("иоанна"))) {
+        if (n.contains(QLatin1Char('1'))) return 3;
+        if (n.contains(QLatin1Char('2'))) return 4;
+        if (n.contains(QLatin1Char('3'))) return 5;
+    }
+    if (n.contains(QString::fromUtf8("иуды")) || n.contains(QString::fromUtf8("иуда "))
+        || n.startsWith(QString::fromUtf8("иуд")))
+        return 6;
+    return -1;
+}
+
+/** Порядок книг как в русском Синодальном издании: Соборные послания
+ *  (Иаков … Иуда) стоят сразу после Деяний, перед посланиями Павла.
+ *  Остальные книги сохраняют исходный порядок модуля. */
+static void applySynodalBookOrder(QVector<BookInfo> &books)
+{
+    QVector<BookInfo> general(7);
+    QVector<bool> has(7, false);
+    QVector<BookInfo> rest;
+    rest.reserve(books.size());
+    for (const BookInfo &b : books) {
+        const int g = generalEpistleIndex(b);
+        if (g >= 0 && !has[g]) {
+            general[g] = b;
+            has[g] = true;
+        } else {
+            rest.append(b);
+        }
+    }
+    bool any = false;
+    for (bool h : has)
+        any = any || h;
+    if (!any)
+        return;
+
+    // Вставляем после Деяний; если их нет — после последнего Евангелия.
+    int insertAt = -1;
+    for (int i = 0; i < rest.size(); ++i) {
+        const QString n = (rest.at(i).fullName + QLatin1Char(' ')
+                           + rest.at(i).shortName).toLower();
+        if (n.contains(QString::fromUtf8("деян"))) {
+            insertAt = i + 1;
+            break;
+        }
+    }
+    if (insertAt < 0) {
+        for (int i = 0; i < rest.size(); ++i) {
+            const QString n = (rest.at(i).fullName + QLatin1Char(' ')
+                               + rest.at(i).shortName).toLower();
+            if (n.contains(QString::fromUtf8("матфе"))
+                || n.contains(QString::fromUtf8("марк"))
+                || n.contains(QString::fromUtf8("лук"))
+                || n.contains(QString::fromUtf8("иоанна")))
+                insertAt = i + 1;
+        }
+    }
+    if (insertAt < 0)
+        insertAt = 0;
+    for (int g = 6; g >= 0; --g) {
+        if (has[g])
+            rest.insert(insertAt, general[g]);
+    }
+    books = rest;
+}
+
 static bool parseBibleRefUrl(const QUrl &url, QString *bookOut, int *chOut, int *v1Out, int *v2Out)
 {
     if (!bookOut || !chOut || !v1Out || !v2Out)
@@ -3184,7 +3263,10 @@ void BibleView::setModule(Module *module)
             m_moduleLabel->setText(m_module->name());
     }
 
-    const QVector<BookInfo> books = m_module->books();
+    QVector<BookInfo> books = m_module->books();
+    // Порядок книг как в русском Синодальном издании (Соборные послания
+    // перед посланиями Павла). Идентификаторы книг при этом не меняются.
+    applySynodalBookOrder(books);
     const bool showTestaments = m_module->isBibleText() && !m_module->isDictionary()
                                 && books.size() >= 10;
     // Схема нумерации: MyBible (10,20…470…) vs канон 1..66
