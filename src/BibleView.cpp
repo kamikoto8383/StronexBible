@@ -3651,10 +3651,15 @@ void BibleView::loadChapter()
     // S# Стронг; Σ греческий в подстрочнике
     if (!isDictionary && !html.isEmpty()) {
         html = linkifyBibleRefs(html);
-        if (m_showStrongNums)
-            html = linkifyStrongNums(html);
-        else
+        const bool interlinearHtml =
+            html.contains(QLatin1String("il-greek"))
+            || html.contains(QLatin1String("w://word"));
+        if (m_showStrongNums) {
+            if (!interlinearHtml)
+                html = linkifyStrongNums(html);
+        } else {
             html = stripStrongNums(html);
+        }
         if (!m_showGreekText)
             html = stripGreekInterlinear(html);
         if (m_showParagraphs && m_module && m_module->isBibleText()
@@ -4847,15 +4852,14 @@ void BibleView::onAnchorClicked(const QUrl &url)
     QPointer<BibleView> self(this);
 
     QThread *worker = QThread::create([self, wordCopy, strongCopy, meaningCopy]() {
-        // 1) статья Стронга  2) словари (Стронг/Журомский)  3) словоформа  4) ключи
-        // Глосса из подстрочника — только запасной вариант.
         QString html;
+        const QString strongNorm = strongCopy.trimmed().toUpper();
 
-        if (!strongCopy.isEmpty()) {
-            const QString article = Module::lookupStrongArticle(strongCopy);
+        if (!strongNorm.isEmpty()) {
+            const QString article = Module::lookupStrongArticle(strongNorm);
             if (!article.isEmpty())
                 html = article;
-            const QString fromDicts = Module::lookupInDictionaries(strongCopy);
+            const QString fromDicts = Module::lookupInDictionaries(strongNorm);
             if (!fromDicts.isEmpty()) {
                 if (!html.isEmpty())
                     html += QStringLiteral(
@@ -4867,14 +4871,10 @@ void BibleView::onAnchorClicked(const QUrl &url)
         if (html.isEmpty() && !wordCopy.isEmpty())
             html = Module::lookupInDictionaries(wordCopy);
 
-        if (!strongCopy.isEmpty() || !wordCopy.isEmpty()) {
-            const QString keys = Module::lookupInCommentaries(wordCopy, strongCopy);
-            if (!keys.isEmpty()) {
-                if (!html.isEmpty())
-                    html += QStringLiteral(
-                        "<div style=\"margin:16px 0;border-top:2px solid #c4b090;\"></div>");
-                html += keys;
-            }
+        if (html.isEmpty() && (!strongNorm.isEmpty() || !wordCopy.isEmpty())) {
+            const QString keys = Module::lookupInCommentaries(wordCopy, strongNorm);
+            if (!keys.isEmpty())
+                html = keys;
         }
 
         if (html.isEmpty()) {
@@ -4883,26 +4883,29 @@ void BibleView::onAnchorClicked(const QUrl &url)
                 meaning = meaningCopy;
             if (meaning.isEmpty() || meaning == QString::fromUtf8("—")) {
                 html = QString::fromUtf8(
-                    "<p>Статья не найдена в словарях Стронга / Журомского / лексиконах.</p>"
-                    "<p style='color:#666;font-size:12px'>Установите словарь через "
-                    "«Моя библиотека» → менеджер модулей (MyBible).</p>");
-                if (!strongCopy.isEmpty())
-                    html.prepend(QString::fromUtf8("<p><b>%1</b></p>")
-                                     .arg(strongCopy.toHtmlEscaped()));
+                    "<p>Статья не найдена в словарях Стронга / Журомского / лексиконах.</p>");
+                if (!strongNorm.isEmpty())
+                    html.prepend(QString::fromUtf8("<p><b>%1</b> · %2</p>")
+                                     .arg(strongNorm.toHtmlEscaped(), wordCopy.toHtmlEscaped()));
                 else if (!wordCopy.isEmpty())
                     html.prepend(QString::fromUtf8("<p><b>%1</b></p>")
                                      .arg(wordCopy.toHtmlEscaped()));
             } else {
-                html = QString::fromUtf8(
-                    "<p><b>%1</b>%2 — %3</p>"
-                    "<p style='color:#888;font-size:11px'>Краткая глосса; полный словарь не найден.</p>")
+                html = QString::fromUtf8("<p><b>%1</b>%2 — %3</p>")
                            .arg(wordCopy.toHtmlEscaped(),
-                                strongCopy.isEmpty()
-                                    ? QString()
-                                    : QString::fromUtf8(" · <b>%1</b>")
-                                          .arg(strongCopy.toHtmlEscaped()),
+                                strongNorm.isEmpty() ? QString()
+                                    : QString::fromUtf8(" · <b>%1</b>").arg(strongNorm.toHtmlEscaped()),
                                 meaning.toHtmlEscaped());
             }
+        } else if (!strongNorm.isEmpty() || !wordCopy.isEmpty()) {
+            const QString head = QString::fromUtf8(
+                "<div style='margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid #c4b090;'>"
+                "<b style='font-size:16px;color:#6b2c0d;'>%1</b>%2</div>")
+                .arg(wordCopy.isEmpty() ? strongNorm.toHtmlEscaped() : wordCopy.toHtmlEscaped(),
+                     (!strongNorm.isEmpty() && !wordCopy.isEmpty())
+                         ? QString::fromUtf8(" · <b>%1</b>").arg(strongNorm.toHtmlEscaped())
+                         : QString());
+            html = head + html;
         }
 
         if (!self)

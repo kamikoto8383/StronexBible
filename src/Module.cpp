@@ -979,8 +979,11 @@ static QString makeInterlinearChip(const QString &orig, const QString &gloss,
     // в одну inline-строку: оригинал, глосса, номер Стронга, морфология.
     const QString strongPart = bottom.isEmpty()
         ? QString()
-        : QStringLiteral(" <span class='il-strong' style='font-size:0.9em;font-weight:600;color:#8B0000;'>%1</span>")
-              .arg(bottom);
+        : QStringLiteral(
+              " <a href='http://strong.local/%1' title='%1' "
+              "style='text-decoration:none;cursor:pointer'>"
+              "<span class='il-strong' style='font-size:0.9em;font-weight:600;color:#8B0000;'>%1</span></a>")
+              .arg(strongFull.toHtmlEscaped());
     const QString morphPart = morph.isEmpty()
         ? QString()
         : QStringLiteral(" <span class='il-morph' style='font-size:0.8em;color:#6a5a4a;'>%1</span>")
@@ -998,8 +1001,8 @@ static QString makeInterlinearChip(const QString &orig, const QString &gloss,
                "<a href='%1' title='%2' style='text-decoration:none;cursor:pointer'>"
                "<span class='il-greek' style='font-size:1.2em;font-weight:600;color:%6;'>%3</span>"
                " <span class='il-gloss' style='font-size:1em;font-weight:400;color:#1a120a;'>%4</span>"
-               "%5%7"
-               "</a></span> ")
+               "%7"
+               "</a>%5</span> ")
         .arg(hrefStr.toHtmlEscaped(),
              title.toHtmlEscaped(),
              orig.toHtmlEscaped(),
@@ -1112,22 +1115,33 @@ static QString annotatePlainInterlinear(const QString &text)
         if (isOrigLangToken(tok)) {
             const QString orig = tok;
             ++i;
-            // несколько латинских/греч. кусков подряд без кириллицы — одно «слово»?
-            // обычно один токен = одно слово
-            QStringList glossParts;
-            while (i < n && isCyrillicToken(parts.at(i))) {
-                glossParts << parts.at(i);
-                ++i;
-            }
             QString strong;
+            QString morph;
+            QStringList glossParts;
             if (i < n && isStrongNumToken(parts.at(i))) {
                 strong = parts.at(i);
                 ++i;
-            }
-            QString morph;
-            if (i < n && isMorphToken(parts.at(i))) {
-                morph = parts.at(i);
-                ++i;
+                if (i < n && isMorphToken(parts.at(i))) {
+                    morph = parts.at(i);
+                    ++i;
+                }
+                while (i < n && isCyrillicToken(parts.at(i))) {
+                    glossParts << parts.at(i);
+                    ++i;
+                }
+            } else {
+                while (i < n && isCyrillicToken(parts.at(i))) {
+                    glossParts << parts.at(i);
+                    ++i;
+                }
+                if (i < n && isStrongNumToken(parts.at(i))) {
+                    strong = parts.at(i);
+                    ++i;
+                }
+                if (i < n && isMorphToken(parts.at(i))) {
+                    morph = parts.at(i);
+                    ++i;
+                }
             }
             out << makeInterlinearChip(orig, glossParts.join(QLatin1Char(' ')), strong, morph, inRed);
             if (endRed) inRed = false;
