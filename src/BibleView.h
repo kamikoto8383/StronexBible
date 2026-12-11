@@ -37,6 +37,7 @@ public:
     void restoreContentSplitter();
     void setActiveHighlight(bool active);
     bool isActiveHighlight() const { return m_activeHighlight; }
+    QWidget *sidePanelWidget() const { return m_sidePanel; }
 
     // Синхронный скролл: доля 0.0–1.0
     double scrollRatio() const;
@@ -144,6 +145,7 @@ private:
     QLabel *m_fontLabel = nullptr;
     QFontComboBox *m_fontCombo = nullptr;
     QTabWidget *m_sideTabs = nullptr;
+    QWidget *m_sidePanel = nullptr;
     WordInfoWindow *m_wordWindow = nullptr;
 };
 

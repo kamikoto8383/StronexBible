@@ -2316,9 +2316,7 @@ BibleView::BibleView(QWidget *parent)
         QTimer::singleShot(250, this, [this, b, c, v]() { revealParallelVerse(b, c, v); });
     });
 
-    m_sideTabs->addTab(sideTools, QString::fromUtf8("Закладки"));
-
-    // --- Вкладка: История ---
+    // --- Вкладка: История (первая) ---
     auto *histPage = new QWidget(m_sideTabs);
     auto *histLay = new QVBoxLayout(histPage);
     histLay->setContentsMargins(4, 4, 4, 4);
@@ -2340,22 +2338,20 @@ BibleView::BibleView(QWidget *parent)
     connect(clearHist, &QPushButton::clicked, this, &BibleView::onClearHistory);
 
     m_sideTabs->addTab(histPage, QString::fromUtf8("История"));
-
+    m_sideTabs->addTab(sideTools, QString::fromUtf8("Закладки"));
 
     sideOuter->addWidget(m_sideTabs);
     m_fontCombo = nullptr;
 
-    m_contentSplitter->addWidget(side);
+    // Боковая панель не внутри окна текста — её размещает MainWindow справа
+    m_sidePanel = side;
+    m_sidePanel->setMinimumWidth(220);
+    m_sidePanel->setMaximumWidth(420);
+    m_sidePanel->hide(); // пока не вставили в общее место
+
     m_contentSplitter->setChildrenCollapsible(false);
-    m_contentSplitter->setStretchFactor(0, 0);
-    m_contentSplitter->setStretchFactor(1, 0);
+    m_contentSplitter->setStretchFactor(0, 1);
     mainLayout->addWidget(m_contentSplitter, 1);
-    connect(m_contentSplitter, &QSplitter::splitterMoved, this, [this](int, int) {
-        savePanelState(this);
-    });
-    // восстановить ширину текст/боковая панель после показа
-    QTimer::singleShot(100, this, [this]() { restoreContentSplitter(); });
-    QTimer::singleShot(400, this, [this]() { restoreContentSplitter(); });
 
     connect(m_bookCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &BibleView::onBookChanged);

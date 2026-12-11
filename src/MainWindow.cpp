@@ -277,6 +277,37 @@ void MainWindow::setupUi()
             v->setFontSize(v->fontSize() - 1);
     });
     menuView->addSeparator();
+    menuView->addSeparator();
+    m_sidePanelAction = menuView->addAction(QString::fromUtf8("Боковая панель (история / закладки)"));
+    m_sidePanelAction->setCheckable(true);
+    m_sidePanelAction->setChecked(true);
+    m_sidePanelAction->setShortcut(QKeySequence(QStringLiteral("F9")));
+    connect(m_sidePanelAction, &QAction::toggled, this, [this](bool on) {
+        m_sidePanelVisible = on;
+        if (m_sideHost)
+            m_sideHost->setVisible(on);
+        if (on) {
+            BibleView *target = nullptr;
+            for (BibleView *v : m_views) {
+                if (v && v->isVisible() && v->isActiveHighlight()) {
+                    target = v;
+                    break;
+                }
+            }
+            if (!target) {
+                for (BibleView *v : m_views) {
+                    if (v && v->isVisible()) {
+                        target = v;
+                        break;
+                    }
+                }
+            }
+            attachSidePanelFor(target);
+        }
+        QSettings st;
+        st.setValue(QStringLiteral("ui/sidePanelVisible"), on);
+    });
+    menuView->addSeparator();
     auto *actNoto = menuView->addAction(QString::fromUtf8("Шрифт: Noto Serif"));
     connect(actNoto, &QAction::triggered, this, [activeView]() {
         if (BibleView *v = activeView())
@@ -338,7 +369,32 @@ void MainWindow::setupUi()
         wireView(view);
         m_views.append(view);
     }
-    rootLayout->addWidget(m_splitter, 1);
+
+    // Одна общая боковая панель справа на всё окно
+    m_outerSplitter = new QSplitter(Qt::Horizontal, m_centralRoot);
+    m_outerSplitter->setChildrenCollapsible(false);
+    m_outerSplitter->addWidget(m_splitter);
+    m_sideHost = new QWidget(m_outerSplitter);
+    m_sideHostLayout = new QVBoxLayout(m_sideHost);
+    m_sideHostLayout->setContentsMargins(0, 0, 0, 0);
+    m_sideHostLayout->setSpacing(0);
+    m_sideHost->setMinimumWidth(220);
+    m_sideHost->setMaximumWidth(420);
+    m_outerSplitter->addWidget(m_sideHost);
+    m_outerSplitter->setStretchFactor(0, 1);
+    m_outerSplitter->setStretchFactor(1, 0);
+    rootLayout->addWidget(m_outerSplitter, 1);
+
+    if (!m_views.isEmpty())
+        attachSidePanelFor(m_views[0]);
+    {
+        QSettings st;
+        m_sidePanelVisible = st.value(QStringLiteral("ui/sidePanelVisible"), true).toBool();
+        if (m_sideHost)
+            m_sideHost->setVisible(m_sidePanelVisible);
+        if (m_sidePanelAction)
+            m_sidePanelAction->setChecked(m_sidePanelVisible);
+    }
     connect(m_splitter, &QSplitter::splitterMoved, this, [this](int, int) {
         storeSplitterSizes();
     });
@@ -477,12 +533,32 @@ void MainWindow::applySplitterSizes()
     }
 }
 
+void MainWindow::attachSidePanelFor(BibleView *view)
+{
+    if (!m_sideHostLayout)
+        return;
+    while (m_sideHostLayout->count() > 0) {
+        QLayoutItem *it = m_sideHostLayout->takeAt(0);
+        if (it && it->widget())
+            it->widget()->hide();
+        delete it;
+    }
+    if (!view || !view->sidePanelWidget())
+        return;
+    QWidget *side = view->sidePanelWidget();
+    side->setParent(m_sideHost);
+    m_sideHostLayout->addWidget(side);
+    side->show();
+}
+
 void MainWindow::setActivePanel(BibleView *view)
 {
     for (BibleView *v : m_views) {
         if (v)
             v->setActiveHighlight(v == view);
     }
+    if (m_sidePanelVisible)
+        attachSidePanelFor(view);
 }
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)

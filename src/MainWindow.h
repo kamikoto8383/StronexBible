@@ -4,6 +4,7 @@
 #include <QMainWindow>
 #include <QSettings>
 #include <QVector>
+class QVBoxLayout;
 #include "ModuleManager.h"
 
 class QLabel;
@@ -59,6 +60,12 @@ private:
 
     QWidget *m_centralRoot = nullptr;
     QSplitter *m_splitter = nullptr;
+    QSplitter *m_outerSplitter = nullptr;
+    QWidget *m_sideHost = nullptr;
+    QVBoxLayout *m_sideHostLayout = nullptr;
+    QAction *m_sidePanelAction = nullptr;
+    bool m_sidePanelVisible = true;
+    void attachSidePanelFor(BibleView *view);
     QVector<BibleView *> m_views;
     int m_panelCount = 2;
 
