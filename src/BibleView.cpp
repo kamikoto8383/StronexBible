@@ -1198,6 +1198,11 @@ static QString linkifyStrongNums(const QString &html)
 
 class WordInfoWindow : public QMainWindow
 {
+    struct HistEntry {
+        QString title;
+        QString html;
+        int scroll = 0;
+    };
 public:
     explicit WordInfoWindow(QWidget *parent = nullptr)
         : QMainWindow(parent)
@@ -1506,26 +1511,43 @@ public:
 
     void navigateTo(const QString &title, const QString &html)
     {
-        m_history.append(qMakePair(m_currentTitle, m_currentHtml));
+        HistEntry e;
+        e.title = m_currentTitle;
+        e.html = m_currentHtml;
+        e.scroll = (m_browser && m_browser->verticalScrollBar())
+                       ? m_browser->verticalScrollBar()->value()
+                       : 0;
+        m_history.append(e);
         m_currentTitle = title;
         m_currentHtml = html;
-        // при переходе по ссылке — не режим фильтра комментариев
         if (!title.contains(QString::fromUtf8("комментарии"), Qt::CaseInsensitive)
             && !title.contains(QString::fromUtf8("толкован"), Qt::CaseInsensitive)) {
             m_isCommentaryMode = false;
         }
         updateFilterButtonState();
         applyPage();
+        if (m_browser && m_browser->verticalScrollBar())
+            m_browser->verticalScrollBar()->setValue(0);
     }
 
     void goBack()
     {
         if (m_history.isEmpty())
             return;
-        const auto prev = m_history.takeLast();
-        m_currentTitle = prev.first;
-        m_currentHtml = prev.second;
+        const HistEntry prev = m_history.takeLast();
+        m_currentTitle = prev.title;
+        m_currentHtml = prev.html;
         applyPage();
+        const int scroll = prev.scroll;
+        // После setHtml документ ещё не пересчитан — восстановить позицию на следующий тик
+        QTimer::singleShot(0, this, [this, scroll]() {
+            if (m_browser && m_browser->verticalScrollBar())
+                m_browser->verticalScrollBar()->setValue(scroll);
+        });
+        QTimer::singleShot(50, this, [this, scroll]() {
+            if (m_browser && m_browser->verticalScrollBar())
+                m_browser->verticalScrollBar()->setValue(scroll);
+        });
     }
 
 private:
@@ -1756,7 +1778,7 @@ private:
     QPushButton *m_fontPlus = nullptr;
     QLabel *m_fontLabel = nullptr;
     int m_fontPt = 14;
-    QList<QPair<QString, QString>> m_history;
+    QList<HistEntry> m_history;
     QString m_currentTitle;
     QString m_currentHtml;
     bool m_showStrongNums = false;
@@ -4822,6 +4844,30 @@ void BibleView::onAnchorClicked(const QUrl &url)
     QString word = QUrl::fromPercentEncoding(q.queryItemValue(QStringLiteral("g")).toUtf8());
     QString meaning = QUrl::fromPercentEncoding(q.queryItemValue(QStringLiteral("m")).toUtf8());
     QString strong = QUrl::fromPercentEncoding(q.queryItemValue(QStringLiteral("s")).toUtf8());
+    // Qt иногда не разбирает query у нестандартной схемы w:// — достаём вручную
+    if (strong.isEmpty() || word.isEmpty()) {
+        const QString full = url.toString();
+        auto grab = [&](const QString &key) -> QString {
+            const QString mark = key + QLatin1Char('=');
+            int p = full.indexOf(mark, 0, Qt::CaseInsensitive);
+            if (p < 0)
+                return {};
+            p += mark.size();
+            int end = full.indexOf(QLatin1Char('&'), p);
+            if (end < 0)
+                end = full.size();
+            return QUrl::fromPercentEncoding(full.mid(p, end - p).toUtf8()).trimmed();
+        };
+        if (word.isEmpty())
+            word = grab(QStringLiteral("g"));
+        if (meaning.isEmpty())
+            meaning = grab(QStringLiteral("m"));
+        if (strong.isEmpty())
+            strong = grab(QStringLiteral("s"));
+    }
+    strong = strong.trimmed().toUpper();
+    if (!strong.isEmpty() && strong.at(0).isDigit())
+        strong.prepend(QLatin1Char('G'));
     if (strong.isEmpty() && !url.path().isEmpty()) {
         // запасной путь: w://G976/...
         QString pth = url.path();
@@ -4853,14 +4899,46 @@ void BibleView::onAnchorClicked(const QUrl &url)
 
     QThread *worker = QThread::create([self, wordCopy, strongCopy, meaningCopy]() {
         QString html;
-        const QString strongNorm = strongCopy.trimmed().toUpper();
+        QString strongNorm = strongCopy.trimmed().toUpper();
+        if (!strongNorm.isEmpty() && strongNorm.at(0).isDigit())
+            strongNorm.prepend(QLatin1Char('G'));
+
+        auto relevant = [&](const QString &article) -> bool {
+            if (article.isEmpty())
+                return false;
+            if (!strongNorm.isEmpty()) {
+                // статья должна относиться к этому номеру
+                if (article.contains(strongNorm, Qt::CaseInsensitive))
+                    return true;
+                QString digits = strongNorm.mid(1);
+                while (digits.startsWith(QLatin1Char('0')) && digits.size() > 1)
+                    digits = digits.mid(1);
+                if (article.contains(digits))
+                    return true;
+                return false;
+            }
+            if (!wordCopy.isEmpty() && article.contains(wordCopy, Qt::CaseInsensitive))
+                return true;
+            // нормализованная форма без диакритики
+            const QString nfd = wordCopy.normalized(QString::NormalizationForm_D);
+            QString stripped;
+            for (QChar ch : nfd) {
+                if (ch.category() == QChar::Mark_NonSpacing
+                    || ch.category() == QChar::Mark_SpacingCombining)
+                    continue;
+                stripped.append(ch);
+            }
+            if (!stripped.isEmpty() && article.contains(stripped, Qt::CaseInsensitive))
+                return true;
+            return true; // нет строгих критериев — принимаем
+        };
 
         if (!strongNorm.isEmpty()) {
             const QString article = Module::lookupStrongArticle(strongNorm);
-            if (!article.isEmpty())
+            if (relevant(article))
                 html = article;
             const QString fromDicts = Module::lookupInDictionaries(strongNorm);
-            if (!fromDicts.isEmpty()) {
+            if (relevant(fromDicts)) {
                 if (!html.isEmpty())
                     html += QStringLiteral(
                         "<div style=\"margin:16px 0;border-top:2px solid #c4b090;\"></div>");
@@ -4868,12 +4946,16 @@ void BibleView::onAnchorClicked(const QUrl &url)
             }
         }
 
-        if (html.isEmpty() && !wordCopy.isEmpty())
-            html = Module::lookupInDictionaries(wordCopy);
+        if (html.isEmpty() && !wordCopy.isEmpty()) {
+            const QString byWord = Module::lookupInDictionaries(wordCopy);
+            if (relevant(byWord))
+                html = byWord;
+        }
 
+        // Ключи только если словари пусты; отсекаем явно чужой номер
         if (html.isEmpty() && (!strongNorm.isEmpty() || !wordCopy.isEmpty())) {
             const QString keys = Module::lookupInCommentaries(wordCopy, strongNorm);
-            if (!keys.isEmpty())
+            if (relevant(keys))
                 html = keys;
         }
 
@@ -4881,22 +4963,17 @@ void BibleView::onAnchorClicked(const QUrl &url)
             QString meaning = Module::lookupGloss(wordCopy);
             if (meaning.isEmpty() || meaning == QString::fromUtf8("—"))
                 meaning = meaningCopy;
-            if (meaning.isEmpty() || meaning == QString::fromUtf8("—")) {
-                html = QString::fromUtf8(
-                    "<p>Статья не найдена в словарях Стронга / Журомского / лексиконах.</p>");
-                if (!strongNorm.isEmpty())
-                    html.prepend(QString::fromUtf8("<p><b>%1</b> · %2</p>")
-                                     .arg(strongNorm.toHtmlEscaped(), wordCopy.toHtmlEscaped()));
-                else if (!wordCopy.isEmpty())
-                    html.prepend(QString::fromUtf8("<p><b>%1</b></p>")
-                                     .arg(wordCopy.toHtmlEscaped()));
-            } else {
-                html = QString::fromUtf8("<p><b>%1</b>%2 — %3</p>")
-                           .arg(wordCopy.toHtmlEscaped(),
-                                strongNorm.isEmpty() ? QString()
-                                    : QString::fromUtf8(" · <b>%1</b>").arg(strongNorm.toHtmlEscaped()),
-                                meaning.toHtmlEscaped());
-            }
+            html = QString::fromUtf8(
+                "<p><b>%1</b>%2%3</p>"
+                "<p style='color:#666;font-size:12px'>Полная статья в словарях не найдена. "
+                "Проверьте, что установлены словари Стронга / Журомского.</p>")
+                       .arg(wordCopy.toHtmlEscaped(),
+                            strongNorm.isEmpty()
+                                ? QString()
+                                : QString::fromUtf8(" · <b>%1</b>").arg(strongNorm.toHtmlEscaped()),
+                            (meaning.isEmpty() || meaning == QString::fromUtf8("—"))
+                                ? QString()
+                                : QString::fromUtf8(" — %1").arg(meaning.toHtmlEscaped()));
         } else if (!strongNorm.isEmpty() || !wordCopy.isEmpty()) {
             const QString head = QString::fromUtf8(
                 "<div style='margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid #c4b090;'>"

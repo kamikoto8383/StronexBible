@@ -334,7 +334,7 @@ void MainWindow::setupUi()
         box.setWindowTitle(QString::fromUtf8("О программе"));
         box.setIcon(QMessageBox::Information);
         box.setTextFormat(Qt::RichText);
-        box.setText(QString::fromUtf8("<b>StronexBible</b> %1").arg(ver));
+        box.setText(QString::fromUtf8("<b>StronexBible</b><br>Версия программы: <b>%1</b>").arg(ver.isEmpty() ? QStringLiteral("1.7.62") : ver));
         box.setInformativeText(QString::fromUtf8(
             "<p><b>Назначение</b><br>"
             "Программа для изучения Библии: переводы, подстрочники, номера Стронга, "
@@ -354,6 +354,7 @@ void MainWindow::setupUi()
             "<li>Порядок книг НЗ как в печатной синодальной Библии</li>"
             "<li>Индикатор ширины окон в строке состояния</li>"
             "<li>Универсальная сборка для Linux Mint 21.3 и 22.x</li>"
+            "<li>Точный клик по греческому / Стронг; «Назад» с позицией прокрутки</li>"
             "</ul>"
         ));
         box.setStandardButtons(QMessageBox::Ok);

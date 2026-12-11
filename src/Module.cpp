@@ -3231,6 +3231,12 @@ static QStringList dictionaryTopicVariants(const QString &rawIn)
         }
         if (!digits.isEmpty()) {
             addStrong(letter, digits);
+            // Без префикса — многие словари MyBible (Журомский и др.) хранят topic как «1492»
+            variants << digits;
+            while (digits.size() < 4)
+                digits = QLatin1Char('0') + digits;
+            variants << digits;
+            variants << letter + digits;
             const QString suffix = rest.mid(i).trimmed();
             if (!suffix.isEmpty())
                 variants << letter + digits + suffix;
