@@ -1202,6 +1202,8 @@ class WordInfoWindow : public QMainWindow
         QString title;
         QString html;
         int scroll = 0;
+        double ratio = 0.0;
+        int charPos = 0;
     };
 public:
     explicit WordInfoWindow(QWidget *parent = nullptr)
@@ -1509,48 +1511,73 @@ public:
                              QString::fromUtf8("Фильтр — Комментарии и толкования"));
     }
 
-    void navigateTo(const QString &title, const QString &html)
+    HistEntry captureHistoryEntry() const
     {
         HistEntry e;
         e.title = m_currentTitle;
         e.html = m_currentHtml;
-        e.scroll = (m_browser && m_browser->verticalScrollBar())
-                       ? m_browser->verticalScrollBar()->value()
-                       : 0;
-        m_history.append(e);
-        m_currentTitle = title;
-        m_currentHtml = html;
-        if (!title.contains(QString::fromUtf8("комментарии"), Qt::CaseInsensitive)
-            && !title.contains(QString::fromUtf8("толкован"), Qt::CaseInsensitive)) {
-            m_isCommentaryMode = false;
+        if (m_browser) {
+            if (QScrollBar *bar = m_browser->verticalScrollBar()) {
+                e.scroll = bar->value();
+                e.ratio = (bar->maximum() > 0) ? double(bar->value()) / double(bar->maximum()) : 0.0;
+            }
+            e.charPos = m_browser->cursorForPosition(QPoint(8, 8)).position();
         }
+        return e;
+    }
+    void restoreScroll(const HistEntry &e) {
+        m_pendingRestore = e; m_restoreTries = 0;
+        QTimer::singleShot(0, this, [this]() { tryRestoreScroll(); });
+    }
+    void tryRestoreScroll() {
+        if (!m_browser) return;
+        QScrollBar *bar = m_browser->verticalScrollBar();
+        QTextDocument *doc = m_browser->document();
+        if (!bar || !doc) return;
+        if (bar->maximum() <= 0 && doc->characterCount() > 10 && m_restoreTries < 30) {
+            ++m_restoreTries;
+            QTimer::singleShot(40, this, [this]() { tryRestoreScroll(); });
+            return;
+        }
+        const HistEntry e = m_pendingRestore;
+        if (e.charPos > 0 && doc->characterCount() > 1) {
+            QTextCursor c(doc);
+            c.setPosition(qMin(e.charPos, doc->characterCount() - 1));
+            m_browser->setTextCursor(c);
+            m_browser->ensureCursorVisible();
+        }
+        if (bar->maximum() > 0) {
+            int target = e.scroll;
+            if (e.ratio > 0.001) target = int(e.ratio * double(bar->maximum()) + 0.5);
+            bar->setValue(qBound(0, target, bar->maximum()));
+        }
+        if (m_restoreTries < 8) {
+            ++m_restoreTries;
+            QTimer::singleShot(50, this, [this]() { tryRestoreScroll(); });
+        }
+    }
+    void navigateTo(const QString &title, const QString &html) {
+        if (!m_currentHtml.isEmpty() || !m_currentTitle.isEmpty())
+            m_history.append(captureHistoryEntry());
+        m_currentTitle = title; m_currentHtml = html;
+        m_isCommentaryMode = title.contains(QString::fromUtf8("комментарии"), Qt::CaseInsensitive)
+            || title.contains(QString::fromUtf8("толкован"), Qt::CaseInsensitive)
+            || title.contains(QString::fromUtf8("Переводы"), Qt::CaseInsensitive);
         updateFilterButtonState();
         applyPage();
-        if (m_browser && m_browser->verticalScrollBar())
-            m_browser->verticalScrollBar()->setValue(0);
+        if (m_browser && m_browser->verticalScrollBar()) m_browser->verticalScrollBar()->setValue(0);
     }
-
-    void goBack()
-    {
-        if (m_history.isEmpty())
-            return;
+    void goBack() {
+        if (m_history.isEmpty()) return;
         const HistEntry prev = m_history.takeLast();
-        m_currentTitle = prev.title;
-        m_currentHtml = prev.html;
+        m_currentTitle = prev.title; m_currentHtml = prev.html;
+        m_isCommentaryMode = prev.title.contains(QString::fromUtf8("комментарии"), Qt::CaseInsensitive)
+            || prev.title.contains(QString::fromUtf8("толкован"), Qt::CaseInsensitive)
+            || prev.title.contains(QString::fromUtf8("Переводы"), Qt::CaseInsensitive);
+        updateFilterButtonState();
         applyPage();
-        const int scroll = prev.scroll;
-        // После setHtml документ ещё не пересчитан — восстановить позицию на следующий тик
-        QTimer::singleShot(0, this, [this, scroll]() {
-            if (m_browser && m_browser->verticalScrollBar())
-                m_browser->verticalScrollBar()->setValue(scroll);
-        });
-        QTimer::singleShot(50, this, [this, scroll]() {
-            if (m_browser && m_browser->verticalScrollBar())
-                m_browser->verticalScrollBar()->setValue(scroll);
-        });
+        restoreScroll(prev);
     }
-
-private:
     void setFontPt(int pt)
     {
         m_fontPt = qBound(10, pt, 28);
@@ -1792,6 +1819,8 @@ private:
     std::function<void(const QUrl &)> m_externalAnchorHandler;
     std::function<void()> m_onClosed;
     bool m_nestedRequest = false;
+    HistEntry m_pendingRestore;
+    int m_restoreTries = 0;
 };
 
 class SmoothWheelFilter : public QObject
@@ -5017,9 +5046,8 @@ void BibleView::showWordInfo(const QString &html)
     if (!m_showStrongNums)
         htmlOut = stripStrongNums(htmlOut);
     // Из окна справки (клик по ссылке/греческому) — navigateTo, история «Назад» сохраняется
-    const bool nested = m_wordWindow->isNestedRequest();
     const bool isTranslations = htmlOut.contains(QString::fromUtf8("Переводов:"));
-    if (nested || (isTranslations && m_wordWindow->isVisible())) {
+    if (m_wordWindow->isVisible() || m_wordWindow->isNestedRequest()) {
         QString title = QString::fromUtf8("Справка");
         if (isTranslations)
             title = QString::fromUtf8("Переводы");
