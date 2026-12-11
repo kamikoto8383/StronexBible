@@ -1093,6 +1093,18 @@ static QString stripStrongNums(const QString &html)
     return out;
 }
 
+/** Скрыть греческий/еврейский оригинал в подстрочнике (класс il-greek). */
+static QString stripGreekInterlinear(const QString &html)
+{
+    QString out = html;
+    static const QRegularExpression re(
+        QString::fromUtf8(R"(<span\s+class=['"]il-greek['"][^>]*>.*?</span>\s*)"),
+        QRegularExpression::CaseInsensitiveOption
+            | QRegularExpression::DotMatchesEverythingOption);
+    out.replace(re, QString());
+    return out;
+}
+
 /** Делает кликабельными номера Стронга: G1247, (G5319), H7225. */
 static QString linkifyStrongNums(const QString &html)
 {
@@ -1972,12 +1984,12 @@ BibleView::BibleView(QWidget *parent)
     connect(m_loadBtn, &QPushButton::clicked, this, &BibleView::requestLoadModule);
 
     searchLayout->addSpacing(4);
-    m_strongBtn = new QPushButton(QString::fromUtf8("Σ"), this);
+    m_strongBtn = new QPushButton(QString::fromUtf8("S#"), this);
     m_strongBtn->setCheckable(true);
     m_strongBtn->setChecked(false);
-    m_strongBtn->setFixedSize(28, 28);
-    m_strongBtn->setMaximumWidth(28);
-    m_strongBtn->setToolTip(QString::fromUtf8("Показать / скрыть номера Стронга (G/H)"));
+    m_strongBtn->setFixedSize(32, 28);
+    m_strongBtn->setMaximumWidth(32);
+    m_strongBtn->setToolTip(QString::fromUtf8("S# — номера Стронга (G/H): показать / скрыть"));
     m_strongBtn->setStyleSheet(QStringLiteral(
         "QPushButton {"
         "  font-weight:800; font-size:15px; border-radius:5px;"
@@ -1991,6 +2003,28 @@ BibleView::BibleView(QWidget *parent)
         "}"));
     searchLayout->addWidget(m_strongBtn);
     connect(m_strongBtn, &QPushButton::toggled, this, &BibleView::onToggleStrongNums);
+
+    searchLayout->addSpacing(3);
+    m_greekBtn = new QPushButton(QString::fromUtf8("Σ"), this);
+    m_greekBtn->setCheckable(true);
+    m_greekBtn->setChecked(true);
+    m_greekBtn->setFixedSize(28, 28);
+    m_greekBtn->setMaximumWidth(28);
+    m_greekBtn->setToolTip(QString::fromUtf8(
+        "Σ — греческий (и исходный) текст в подстрочниках: показать / скрыть"));
+    m_greekBtn->setStyleSheet(QStringLiteral(
+        "QPushButton {"
+        "  font-weight:800; font-size:15px; border-radius:5px;"
+        "  border:1px solid #2e7d32; background:#1b3d20; color:#a5d6a7;"
+        "}"
+        "QPushButton:checked {"
+        "  background:#2e7d32; color:#ffffff; border:1px solid #81c784;"
+        "}"
+        "QPushButton:hover { background:#2a4a30; color:#e8f5e9; }"
+        "QPushButton:checked:hover { background:#388e3c; color:#ffffff; }"
+        "}"));
+    searchLayout->addWidget(m_greekBtn);
+    connect(m_greekBtn, &QPushButton::toggled, this, &BibleView::onToggleGreekText);
 
     searchLayout->addSpacing(3);
     m_paraBtn = new QPushButton(QString::fromUtf8("¶"), this);
@@ -2117,6 +2151,13 @@ BibleView::BibleView(QWidget *parent)
             m_strongBtn->blockSignals(true);
             m_strongBtn->setChecked(show);
             m_strongBtn->blockSignals(false);
+        }
+        const bool greek = appSettings().value(QStringLiteral("ui/showGreekText"), true).toBool();
+        m_showGreekText = greek;
+        if (m_greekBtn) {
+            m_greekBtn->blockSignals(true);
+            m_greekBtn->setChecked(greek);
+            m_greekBtn->blockSignals(false);
         }
 
 
@@ -3061,6 +3102,10 @@ void BibleView::applyTextStyle()
             "QTextBrowser QScrollBar::sub-page:horizontal { background: #f0e6d0; }"
         ).arg(family, QString::number(m_fontSize))
     );
+    QFont docFont(family, m_fontSize);
+    m_textView->setFont(docFont);
+    if (m_textView->document())
+        m_textView->document()->setDefaultFont(docFont);
 }
 
 namespace {
@@ -3225,7 +3270,8 @@ void addBookComboHeader(QComboBox *combo, const QString &title)
             it->setForeground(QBrush(QColor(0xe6, 0x7e, 0x00)));
             it->setTextAlignment(Qt::AlignCenter);
             it->setData(int(Qt::AlignCenter), Qt::TextAlignmentRole);
-        }
+
+}
     }
 }
 
@@ -3421,6 +3467,19 @@ void BibleView::onToggleStrongNums(bool on)
     loadChapter();
 }
 
+void BibleView::onToggleGreekText(bool on)
+{
+    m_showGreekText = on;
+    if (m_greekBtn && m_greekBtn->isChecked() != on) {
+        m_greekBtn->blockSignals(true);
+        m_greekBtn->setChecked(on);
+        m_greekBtn->blockSignals(false);
+    }
+    appSettings().setValue(QStringLiteral("ui/showGreekText"), on);
+    appSettings().sync();
+    loadChapter();
+}
+
 void BibleView::onToggleParagraphs(bool on)
 {
     m_showParagraphs = on;
@@ -3589,13 +3648,15 @@ void BibleView::loadChapter()
     int limit = isDictionary ? 100 : -1;
 
     QString html = m_module->getChapterText(m_currentBook, m_currentChapter, m_lastSearchQuery, limit, m_showLupa);
-    // Номера Стронга: показывать (кликабельно) или скрыть по кнопке Σ
+    // S# Стронг; Σ греческий в подстрочнике
     if (!isDictionary && !html.isEmpty()) {
         html = linkifyBibleRefs(html);
         if (m_showStrongNums)
             html = linkifyStrongNums(html);
         else
             html = stripStrongNums(html);
+        if (!m_showGreekText)
+            html = stripGreekInterlinear(html);
         if (m_showParagraphs && m_module && m_module->isBibleText()
             && moduleLooksSynodal(m_module)) {
             html = wrapSynodalParagraphs(html, m_currentBook, m_currentChapter);

@@ -979,11 +979,11 @@ static QString makeInterlinearChip(const QString &orig, const QString &gloss,
     // в одну inline-строку: оригинал, глосса, номер Стронга, морфология.
     const QString strongPart = bottom.isEmpty()
         ? QString()
-        : QStringLiteral(" <span style='font-size:14px;font-weight:600;color:#8B0000;'>%1</span>")
+        : QStringLiteral(" <span class='il-strong' style='font-size:0.9em;font-weight:600;color:#8B0000;'>%1</span>")
               .arg(bottom);
     const QString morphPart = morph.isEmpty()
         ? QString()
-        : QStringLiteral(" <span style='font-size:11px;color:#6a5a4a;'>%1</span>")
+        : QStringLiteral(" <span class='il-morph' style='font-size:0.8em;color:#6a5a4a;'>%1</span>")
               .arg(morphDisplay.toHtmlEscaped());
 
     // Только одинарные кавычки в атрибутах — чтобы " в тексте не ломал HTML
@@ -996,8 +996,8 @@ static QString makeInterlinearChip(const QString &orig, const QString &gloss,
     return QStringLiteral(
                "<span style='margin:0 14px 0 0;'>"
                "<a href='%1' title='%2' style='text-decoration:none;cursor:pointer'>"
-               "<span style='font-size:18px;font-weight:600;color:%6;'>%3</span>"
-               " <span style='font-size:15px;font-weight:400;color:#1a120a;'>%4</span>"
+               "<span class='il-greek' style='font-size:1.2em;font-weight:600;color:%6;'>%3</span>"
+               " <span class='il-gloss' style='font-size:1em;font-weight:400;color:#1a120a;'>%4</span>"
                "%5%7"
                "</a></span> ")
         .arg(hrefStr.toHtmlEscaped(),
@@ -1138,13 +1138,13 @@ static QString annotatePlainInterlinear(const QString &text)
                            .arg(tok.toHtmlEscaped());
             } else if (isCyrillicToken(tok)) {
                 // кириллица без исходника — показываем как обычный текст
-                out << QStringLiteral("<span style=\"color:#1a120a;font-size:15px;font-weight:400;\">%1</span> ")
+                out << QStringLiteral("<span style=\"color:#1a120a;font-size:1em;font-weight:400;\">%1</span> ")
                            .arg(tok.toHtmlEscaped());
             }
             ++i;
         }
     }
-    return QStringLiteral("<div style='font-size:15px;font-weight:400;line-height:2.1;'>")
+    return QStringLiteral("<div class='il-block' style='font-size:1em;font-weight:400;line-height:2.1;'>")
         + out.join(QString())
         + QStringLiteral("</div>");
 }

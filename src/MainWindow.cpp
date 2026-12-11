@@ -22,6 +22,7 @@
 #include <QFile>
 #include <QTextStream>
 #include <QSplitter>
+#include <QMessageBox>
 #include <QSplitterHandle>
 #include <QList>
 #include <QMenuBar>
@@ -328,8 +329,35 @@ void MainWindow::setupUi()
     // Меню «Справка»
     auto *menuHelp = menuBar()->addMenu(QString::fromUtf8("Справка"));
     menuHelp->addAction(QString::fromUtf8("О программе"), this, [this]() {
-        if (m_statusLabel)
-            m_statusLabel->setText(QString::fromUtf8("StronexBible, версия 1.7.0"));
+        const QString ver = QCoreApplication::applicationVersion();
+        QMessageBox box(this);
+        box.setWindowTitle(QString::fromUtf8("О программе"));
+        box.setIcon(QMessageBox::Information);
+        box.setTextFormat(Qt::RichText);
+        box.setText(QString::fromUtf8("<b>StronexBible</b> %1").arg(ver));
+        box.setInformativeText(QString::fromUtf8(
+            "<p><b>Назначение</b><br>"
+            "Программа для изучения Библии: переводы, подстрочники, номера Стронга, "
+            "словари, комментарии и толкования. Модули BibleQuote и MyBible, "
+            "параллельное чтение в нескольких окнах.</p>"
+            "<p><b>Основные возможности</b></p>"
+            "<ul>"
+            "<li>До 3 окон с синхронизацией книг и глав</li>"
+            "<li>Кнопки <b>S#</b> (Стронг), <b>Σ</b> (греческий в подстрочнике), абзацы, лупа</li>"
+            "<li>Поиск, закладки, история, параллельные места</li>"
+            "<li>Общая боковая панель (F9), сравнение переводов</li>"
+            "</ul>"
+            "<p><b>Последние изменения</b></p>"
+            "<ul>"
+            "<li>S# / Σ — раздельное управление Стронгом и греческим текстом</li>"
+            "<li>Одна боковая панель справа: История и Закладки</li>"
+            "<li>Порядок книг НЗ как в печатной синодальной Библии</li>"
+            "<li>Индикатор ширины окон в строке состояния</li>"
+            "<li>Универсальная сборка для Linux Mint 21.3 и 22.x</li>"
+            "</ul>"
+        ));
+        box.setStandardButtons(QMessageBox::Ok);
+        box.exec();
     });
 
     m_centralRoot = new QWidget(this);
@@ -532,72 +560,52 @@ void MainWindow::storeSplitterSizes()
 
 void MainWindow::updateSplitRatioIndicator()
 {
-    if (!m_splitter || !m_splitRatioLabel || !m_centralRoot)
+    if (!m_splitter || !m_statusLabel)
         return;
+
+    if (m_splitRatioLabel)
+        m_splitRatioLabel->hide();
 
     const QList<int> sizes = m_splitter->sizes();
     QVector<int> vis;
-    vis.reserve(sizes.size());
     for (int i = 0; i < sizes.size() && i < m_views.size(); ++i) {
         if (m_views[i] && m_views[i]->isVisible() && sizes[i] > 0)
             vis.append(sizes[i]);
     }
-    if (vis.size() < 2) {
-        m_splitRatioLabel->hide();
+    if (vis.size() < 2)
         return;
-    }
 
     int total = 0;
     for (int s : vis)
         total += s;
-    if (total < 1) {
-        m_splitRatioLabel->hide();
+    if (total < 1)
         return;
+
+    QVector<int> pcts;
+    int sum = 0;
+    for (int i = 0; i < vis.size(); ++i) {
+        int p = qRound(100.0 * double(vis[i]) / double(total));
+        pcts.append(p);
+        sum += p;
     }
+    if (!pcts.isEmpty() && sum != 100)
+        pcts.last() += (100 - sum);
 
     QStringList parts;
-    bool allEqual = true;
-    int firstPct = -1;
-    for (int s : vis) {
-        const int pct = qRound(100.0 * double(s) / double(total));
-        parts << QStringLiteral("%1%").arg(pct);
-        if (firstPct < 0)
-            firstPct = pct;
-        else if (qAbs(pct - firstPct) > 1)
-            allEqual = false;
-    }
+    for (int p : pcts)
+        parts << QStringLiteral("%1%").arg(p);
+    const QString ratio = parts.join(QString::fromUtf8(" · "));
 
-    QString text = parts.join(QString::fromUtf8("  ·  "));
-    if (allEqual)
-        text += QString::fromUtf8("  =");
-
-    m_splitRatioLabel->setText(text);
-    m_splitRatioLabel->adjustSize();
-
-    // Центр первого разделителя между видимыми панелями
-    int handleIndex = 1;
-    for (int i = 0; i < m_views.size(); ++i) {
-        if (m_views[i] && m_views[i]->isVisible()) {
-            // следующий handle после первой видимой
-            handleIndex = i + 1;
-            break;
-        }
-    }
-    QSplitterHandle *handle = m_splitter->handle(handleIndex);
-    if (!handle || !handle->isVisible()) {
-        // запасной: середина сплиттера
-        const QPoint center = m_splitter->mapTo(m_centralRoot,
-            QPoint(m_splitter->width() / 2, m_splitter->height() / 2));
-        m_splitRatioLabel->move(center.x() - m_splitRatioLabel->width() / 2,
-                                center.y() - m_splitRatioLabel->height() / 2);
-    } else {
-        const QPoint hc = handle->mapTo(m_centralRoot,
-            QPoint(handle->width() / 2, handle->height() / 2));
-        m_splitRatioLabel->move(hc.x() - m_splitRatioLabel->width() / 2,
-                                hc.y() - m_splitRatioLabel->height() / 2);
-    }
-    m_splitRatioLabel->show();
-    m_splitRatioLabel->raise();
+    // Только строка состояния, без плавающего бейджа и без знака =
+    const QString cur = m_statusLabel->text();
+    QString base = m_statusLabel->property("baseStatus").toString();
+    if (base.isEmpty() && !cur.contains(QString::fromUtf8("Окна:")))
+        m_statusLabel->setProperty("baseStatus", cur);
+    base = m_statusLabel->property("baseStatus").toString();
+    if (base.isEmpty())
+        m_statusLabel->setText(QString::fromUtf8("Окна: %1").arg(ratio));
+    else
+        m_statusLabel->setText(QString::fromUtf8("%1   |   Окна: %2").arg(base, ratio));
 }
 
 

@@ -88,6 +88,7 @@ private slots:
     void onAnchorClicked(const QUrl &url);
     void showVerseMenu(int book, int chapter, int verse);
     void onToggleStrongNums(bool on);
+    void onToggleGreekText(bool on);
     void onToggleParagraphs(bool on);
     void onToggleLupa(bool on);
     void showParagraphAnalysis(int book, int chapter, int vFrom, int vTo);
@@ -116,6 +117,7 @@ private:
     int m_currentVerse = 1;
     bool m_blockSettingsSave = false;
     bool m_showStrongNums = false;
+    bool m_showGreekText = true;
     bool m_showParagraphs = false;
     bool m_showLupa = false;
     QString m_lastSearchQuery;
@@ -135,6 +137,7 @@ private:
     QPushButton *m_prevBtn = nullptr;
     QPushButton *m_nextBtn = nullptr;
     QPushButton *m_strongBtn = nullptr;
+    QPushButton *m_greekBtn = nullptr;
     QPushButton *m_paraBtn = nullptr;
     QPushButton *m_lupaBtn = nullptr;
     QLineEdit *m_searchEdit = nullptr;
