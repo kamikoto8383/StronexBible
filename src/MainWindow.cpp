@@ -22,6 +22,7 @@
 #include <QFile>
 #include <QTextStream>
 #include <QSplitter>
+#include <QSplitterHandle>
 #include <QList>
 #include <QMenuBar>
 #include <QMenu>
@@ -397,12 +398,43 @@ void MainWindow::setupUi()
     }
     connect(m_splitter, &QSplitter::splitterMoved, this, [this](int, int) {
         storeSplitterSizes();
+        updateSplitRatioIndicator();
+        if (m_splitRatioHideTimer)
+            m_splitRatioHideTimer->start();
+    });
+
+    // Индикатор соотношения ширин панелей (50% · 50%)
+    m_splitRatioLabel = new QLabel(m_centralRoot);
+    m_splitRatioLabel->setObjectName(QStringLiteral("splitRatioBadge"));
+    m_splitRatioLabel->setAlignment(Qt::AlignCenter);
+    m_splitRatioLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_splitRatioLabel->setStyleSheet(QStringLiteral(
+        "QLabel#splitRatioBadge {"
+        "  background-color: rgba(30, 28, 26, 210);"
+        "  color: #f0e6d0;"
+        "  border: 1px solid #c9a227;"
+        "  border-radius: 10px;"
+        "  padding: 4px 12px;"
+        "  font-size: 12px;"
+        "  font-weight: 700;"
+        "  letter-spacing: 0.5px;"
+        "}"
+    ));
+    m_splitRatioLabel->hide();
+    m_splitRatioHideTimer = new QTimer(this);
+    m_splitRatioHideTimer->setSingleShot(true);
+    m_splitRatioHideTimer->setInterval(1600);
+    connect(m_splitRatioHideTimer, &QTimer::timeout, this, [this]() {
+        if (m_splitRatioLabel)
+            m_splitRatioLabel->hide();
     });
 
     applyPanelVisibility();
 
     m_statusLabel = new QLabel(this);
     statusBar()->addWidget(m_statusLabel, 1);
+
+    QTimer::singleShot(200, this, [this]() { updateSplitRatioIndicator(); });
 }
 
 void MainWindow::setPanelCount(int count)
@@ -497,6 +529,77 @@ void MainWindow::storeSplitterSizes()
     }
     st.sync();
 }
+
+void MainWindow::updateSplitRatioIndicator()
+{
+    if (!m_splitter || !m_splitRatioLabel || !m_centralRoot)
+        return;
+
+    const QList<int> sizes = m_splitter->sizes();
+    QVector<int> vis;
+    vis.reserve(sizes.size());
+    for (int i = 0; i < sizes.size() && i < m_views.size(); ++i) {
+        if (m_views[i] && m_views[i]->isVisible() && sizes[i] > 0)
+            vis.append(sizes[i]);
+    }
+    if (vis.size() < 2) {
+        m_splitRatioLabel->hide();
+        return;
+    }
+
+    int total = 0;
+    for (int s : vis)
+        total += s;
+    if (total < 1) {
+        m_splitRatioLabel->hide();
+        return;
+    }
+
+    QStringList parts;
+    bool allEqual = true;
+    int firstPct = -1;
+    for (int s : vis) {
+        const int pct = qRound(100.0 * double(s) / double(total));
+        parts << QStringLiteral("%1%").arg(pct);
+        if (firstPct < 0)
+            firstPct = pct;
+        else if (qAbs(pct - firstPct) > 1)
+            allEqual = false;
+    }
+
+    QString text = parts.join(QString::fromUtf8("  ·  "));
+    if (allEqual)
+        text += QString::fromUtf8("  =");
+
+    m_splitRatioLabel->setText(text);
+    m_splitRatioLabel->adjustSize();
+
+    // Центр первого разделителя между видимыми панелями
+    int handleIndex = 1;
+    for (int i = 0; i < m_views.size(); ++i) {
+        if (m_views[i] && m_views[i]->isVisible()) {
+            // следующий handle после первой видимой
+            handleIndex = i + 1;
+            break;
+        }
+    }
+    QSplitterHandle *handle = m_splitter->handle(handleIndex);
+    if (!handle || !handle->isVisible()) {
+        // запасной: середина сплиттера
+        const QPoint center = m_splitter->mapTo(m_centralRoot,
+            QPoint(m_splitter->width() / 2, m_splitter->height() / 2));
+        m_splitRatioLabel->move(center.x() - m_splitRatioLabel->width() / 2,
+                                center.y() - m_splitRatioLabel->height() / 2);
+    } else {
+        const QPoint hc = handle->mapTo(m_centralRoot,
+            QPoint(handle->width() / 2, handle->height() / 2));
+        m_splitRatioLabel->move(hc.x() - m_splitRatioLabel->width() / 2,
+                                hc.y() - m_splitRatioLabel->height() / 2);
+    }
+    m_splitRatioLabel->show();
+    m_splitRatioLabel->raise();
+}
+
 
 void MainWindow::applySplitterSizes()
 {

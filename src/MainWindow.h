@@ -8,6 +8,7 @@ class QVBoxLayout;
 #include "ModuleManager.h"
 
 class QLabel;
+class QTimer;
 class QPushButton;
 class QSplitter;
 class QAction;
@@ -56,6 +57,7 @@ private:
     QString panelKey(int index) const;
     int indexOfView(BibleView *view) const;
     void storeSplitterSizes();
+    void updateSplitRatioIndicator();
     void applySplitterSizes();
 
     QWidget *m_centralRoot = nullptr;
@@ -81,6 +83,8 @@ private:
     bool m_syncingScroll = false;
     bool m_scrollSyncEnabled = true;
     QAction *m_scrollSyncAction = nullptr;
+    QLabel *m_splitRatioLabel = nullptr;
+    QTimer *m_splitRatioHideTimer = nullptr;
 };
 
 #endif
