@@ -4395,10 +4395,17 @@ void BibleView::onAnchorClicked(const QUrl &url)
                 if (c0.isDigit())
                     strong.prepend(QLatin1Char('G'));
                 QString article = Module::lookupStrongArticle(strong);
+                const QString fromDicts = Module::lookupInDictionaries(strong);
+                if (!fromDicts.isEmpty()) {
+                    if (!article.isEmpty())
+                        article += QStringLiteral(
+                            "<div style=\"margin:16px 0;border-top:2px solid #c4b090;\"></div>");
+                    article += fromDicts;
+                }
                 if (article.isEmpty()) {
                     article = QString::fromUtf8(
-                        "<p style='color:#666'>Статья Стронга <b>%1</b> не найдена.<br>"
-                        "Установите модуль словаря Стронга через «Моя библиотека».</p>")
+                        "<p style='color:#666'>Статья Стронга <b>%1</b> не найдена в словарях.<br>"
+                        "Установите словарь Стронга / Журомского через «Моя библиотека».</p>")
                         .arg(strong.toHtmlEscaped());
                 }
                 showWordInfo(article);
@@ -4840,32 +4847,62 @@ void BibleView::onAnchorClicked(const QUrl &url)
     QPointer<BibleView> self(this);
 
     QThread *worker = QThread::create([self, wordCopy, strongCopy, meaningCopy]() {
+        // 1) статья Стронга  2) словари (Стронг/Журомский)  3) словоформа  4) ключи
+        // Глосса из подстрочника — только запасной вариант.
         QString html;
-        if (!wordCopy.isEmpty())
-            html = Module::lookupInDictionaries(wordCopy);
-        if (html.isEmpty() && !strongCopy.isEmpty())
-            html = Module::lookupInDictionaries(strongCopy);
 
         if (!strongCopy.isEmpty()) {
-            const QString inCommentaries = Module::lookupInCommentaries(wordCopy, strongCopy);
-            if (!inCommentaries.isEmpty()) {
+            const QString article = Module::lookupStrongArticle(strongCopy);
+            if (!article.isEmpty())
+                html = article;
+            const QString fromDicts = Module::lookupInDictionaries(strongCopy);
+            if (!fromDicts.isEmpty()) {
                 if (!html.isEmpty())
                     html += QStringLiteral(
                         "<div style=\"margin:16px 0;border-top:2px solid #c4b090;\"></div>");
-                html += inCommentaries;
+                html += fromDicts;
+            }
+        }
+
+        if (html.isEmpty() && !wordCopy.isEmpty())
+            html = Module::lookupInDictionaries(wordCopy);
+
+        if (!strongCopy.isEmpty() || !wordCopy.isEmpty()) {
+            const QString keys = Module::lookupInCommentaries(wordCopy, strongCopy);
+            if (!keys.isEmpty()) {
+                if (!html.isEmpty())
+                    html += QStringLiteral(
+                        "<div style=\"margin:16px 0;border-top:2px solid #c4b090;\"></div>");
+                html += keys;
             }
         }
 
         if (html.isEmpty()) {
-            QString meaning = meaningCopy;
-            if (meaning.isEmpty())
-                meaning = Module::lookupGloss(wordCopy);
+            QString meaning = Module::lookupGloss(wordCopy);
             if (meaning.isEmpty() || meaning == QString::fromUtf8("—"))
-                meaning = QString::fromUtf8("перевод не найден");
-            html = QString::fromUtf8("<b>%1</b> — %2")
-                       .arg(wordCopy.toHtmlEscaped(), meaning.toHtmlEscaped());
-            if (!strongCopy.isEmpty())
-                html = QString::fromUtf8("<b>%1</b> · ").arg(strongCopy.toHtmlEscaped()) + html;
+                meaning = meaningCopy;
+            if (meaning.isEmpty() || meaning == QString::fromUtf8("—")) {
+                html = QString::fromUtf8(
+                    "<p>Статья не найдена в словарях Стронга / Журомского / лексиконах.</p>"
+                    "<p style='color:#666;font-size:12px'>Установите словарь через "
+                    "«Моя библиотека» → менеджер модулей (MyBible).</p>");
+                if (!strongCopy.isEmpty())
+                    html.prepend(QString::fromUtf8("<p><b>%1</b></p>")
+                                     .arg(strongCopy.toHtmlEscaped()));
+                else if (!wordCopy.isEmpty())
+                    html.prepend(QString::fromUtf8("<p><b>%1</b></p>")
+                                     .arg(wordCopy.toHtmlEscaped()));
+            } else {
+                html = QString::fromUtf8(
+                    "<p><b>%1</b>%2 — %3</p>"
+                    "<p style='color:#888;font-size:11px'>Краткая глосса; полный словарь не найден.</p>")
+                           .arg(wordCopy.toHtmlEscaped(),
+                                strongCopy.isEmpty()
+                                    ? QString()
+                                    : QString::fromUtf8(" · <b>%1</b>")
+                                          .arg(strongCopy.toHtmlEscaped()),
+                                meaning.toHtmlEscaped());
+            }
         }
 
         if (!self)

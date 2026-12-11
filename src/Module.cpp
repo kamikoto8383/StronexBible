@@ -2994,17 +2994,45 @@ struct DictionaryModuleCandidate {
 static int dictionaryRankForName(const QString &name)
 {
     const QString n = name.toLower();
-    if (n.contains(QString::fromUtf8("журом")))
-        return 0;
-    if (n.contains(QString::fromUtf8("дворец")) || n.contains(QString::fromUtf8("полный")))
-        return 1;
-    if (n.contains(QLatin1String("lexicon")) || n.contains(QString::fromUtf8("лексикон")))
-        return 2;
-    if (n.contains(QString::fromUtf8("симфон")) || n.contains(QLatin1String("concord")))
-        return 3;
+    // Словари Стронга и Журомского — приоритет при клике по G/H и греч./ивр.
     if (n.contains(QLatin1String("strong")) || n.contains(QString::fromUtf8("стронг")))
+        return 0;
+    if (n.contains(QString::fromUtf8("журом")))
+        return 1;
+    if (n.contains(QString::fromUtf8("дворец")) || n.contains(QString::fromUtf8("полный")))
+        return 2;
+    if (n.contains(QLatin1String("thayer")) || n.contains(QString::fromUtf8("тейер")))
+        return 3;
+    if (n.contains(QLatin1String("lexicon")) || n.contains(QString::fromUtf8("лексикон")))
         return 4;
-    return 5;
+    if (n.contains(QString::fromUtf8("симфон")) || n.contains(QLatin1String("concord")))
+        return 5;
+    return 6;
+}
+
+/** Подстрочники и библейские тексты — не словари: не искать в них по клику. */
+static bool isInterlinearOrBibleModule(const QString &name, const QString &type)
+{
+    const QString n = name.toLower();
+    const QString t = type.toLower();
+    if (t.contains(QLatin1String("interlinear"))
+        || t.contains(QString::fromUtf8("подстроч"))
+        || n.contains(QString::fromUtf8("подстроч"))
+        || n.contains(QLatin1String("interlinear"))
+        || n.contains(QString::fromUtf8("греческо-русск"))
+        || n.contains(QString::fromUtf8("еврейско-русск")))
+        return true;
+    // Чистый библейский текст без словарных маркеров
+    if ((t == QLatin1String("bible") || t.contains(QLatin1String("bible")))
+        && !t.contains(QLatin1String("dict"))
+        && !t.contains(QLatin1String("strong"))
+        && !t.contains(QLatin1String("lexicon"))
+        && !n.contains(QString::fromUtf8("стронг"))
+        && !n.contains(QLatin1String("strong"))
+        && !n.contains(QString::fromUtf8("слов"))
+        && !n.contains(QLatin1String("dict")))
+        return true;
+    return false;
 }
 
 static QStringList dictionaryModuleRoots()
@@ -3098,6 +3126,8 @@ static QVector<DictionaryModuleCandidate> dictionaryModuleCandidates()
             const QJsonObject obj = doc.object();
             const QString name = obj.value(QStringLiteral("name")).toString();
             const QString type = obj.value(QStringLiteral("type")).toString().toLower();
+            if (isInterlinearOrBibleModule(name, type))
+                continue;
             const bool dictLike =
                 type.contains(QLatin1String("dict"))
                 || type.contains(QLatin1String("strong"))
@@ -3109,7 +3139,9 @@ static QVector<DictionaryModuleCandidate> dictionaryModuleCandidates()
                 || name.contains(QString::fromUtf8("лексикон"), Qt::CaseInsensitive)
                 || name.contains(QString::fromUtf8("дворец"), Qt::CaseInsensitive)
                 || name.contains(QString::fromUtf8("журом"), Qt::CaseInsensitive)
-                || name.contains(QString::fromUtf8("симфон"), Qt::CaseInsensitive);
+                || name.contains(QString::fromUtf8("симфон"), Qt::CaseInsensitive)
+                || name.contains(QLatin1String("thayer"), Qt::CaseInsensitive)
+                || name.contains(QString::fromUtf8("тейер"), Qt::CaseInsensitive);
             if (!dictLike)
                 continue;
             if (!QFile::exists(path + QStringLiteral("/data.sqlite")))
@@ -3699,6 +3731,8 @@ QString Module::lookupInCommentaries(const QString &word, const QString &strongN
             // Для клика по слову/Стронгу — только «ключи» и словарные комментарии,
             // не все толкования (Генри и т.п.): иначе LIKE по миллионам строк.
             const QString nlow = name.toLower();
+            if (isInterlinearOrBibleModule(name, type))
+                continue;
             const bool keyLike =
                 nlow.contains(QLatin1String("strong"))
                 || nlow.contains(QString::fromUtf8("стронг"))
