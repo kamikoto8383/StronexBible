@@ -1351,6 +1351,9 @@ public:
 
     void onPopupAnchorClicked(const QUrl &url)
     {
+        // Запомнить позицию ДО любой навигации (важно для s:/dict/w и async)
+        takeClickSnapshot();
+
         const QString scheme = url.scheme().toLower();
         if (scheme == QLatin1String("ref") || scheme == QLatin1String("synref")
             || url.toString().startsWith(QLatin1String("ref:"), Qt::CaseInsensitive)
@@ -1465,6 +1468,7 @@ public:
     void setHtml(const QString &html)
     {
         m_history.clear();
+        m_hasClickSnapshot = false;
         m_isCommentaryMode = false;
         m_commentSections.clear();
         m_commentHeader.clear();
@@ -1488,6 +1492,7 @@ public:
                               const std::function<QString(const QString &)> &sectionLoader = {})
     {
         m_history.clear();
+        m_hasClickSnapshot = false;
         m_isCommentaryMode = true;
         m_filterDialogTitle = filterDialogTitle;
         m_currentTitle = title;
@@ -1519,58 +1524,104 @@ public:
         if (m_browser) {
             if (QScrollBar *bar = m_browser->verticalScrollBar()) {
                 e.scroll = bar->value();
-                e.ratio = (bar->maximum() > 0) ? double(bar->value()) / double(bar->maximum()) : 0.0;
+                e.ratio = (bar->maximum() > 0)
+                              ? double(bar->value()) / double(bar->maximum())
+                              : 0.0;
             }
-            e.charPos = m_browser->cursorForPosition(QPoint(8, 8)).position();
+            // Верх видимой области
+            const QPoint topLeft = m_browser->viewport()->rect().topLeft() + QPoint(6, 6);
+            e.charPos = m_browser->cursorForPosition(topLeft).position();
+            if (e.charPos <= 0 && e.scroll > 0) {
+                const QPoint mid(qMax(6, m_browser->viewport()->width() / 2), 12);
+                e.charPos = m_browser->cursorForPosition(mid).position();
+            }
         }
         return e;
     }
-    void restoreScroll(const HistEntry &e) {
-        m_pendingRestore = e; m_restoreTries = 0;
-        QTimer::singleShot(0, this, [this]() { tryRestoreScroll(); });
+
+    /** Снимок позиции прямо в момент клика — до navigateTo / async lookup. */
+    void takeClickSnapshot()
+    {
+        if (m_currentHtml.isEmpty() && m_currentTitle.isEmpty()) {
+            m_hasClickSnapshot = false;
+            return;
+        }
+        m_clickSnapshot = captureHistoryEntry();
+        m_hasClickSnapshot = true;
     }
-    void tryRestoreScroll() {
-        if (!m_browser) return;
+
+    void restoreScroll(const HistEntry &e)
+    {
+        m_pendingRestore = e;
+        m_restoreTries = 0;
+        // Много попыток: setHtml + layout + шрифты асинхронны
+        static const int delaysMs[] = {0, 10, 25, 50, 100, 180, 300, 500, 800};
+        for (int d : delaysMs) {
+            QTimer::singleShot(d, this, [this]() { tryRestoreScroll(); });
+        }
+    }
+
+    void tryRestoreScroll()
+    {
+        if (!m_browser)
+            return;
         QScrollBar *bar = m_browser->verticalScrollBar();
         QTextDocument *doc = m_browser->document();
-        if (!bar || !doc) return;
-        if (bar->maximum() <= 0 && doc->characterCount() > 10 && m_restoreTries < 30) {
+        if (!bar || !doc)
+            return;
+
+        if (m_browser->viewport()->width() > 0)
+            doc->setTextWidth(m_browser->viewport()->width());
+
+        const HistEntry e = m_pendingRestore;
+        const int charCount = doc->characterCount();
+
+        // 1) Якорь по символу
+        if (e.charPos > 0 && charCount > 1) {
+            QTextCursor c(doc);
+            c.setPosition(qMin(e.charPos, charCount - 1));
+            m_browser->setTextCursor(c);
+            m_browser->ensureCursorVisible();
+        }
+
+        // 2) Точная позиция скроллбара (ratio важнее абсолютного scroll)
+        if (bar->maximum() > 0) {
+            int target = e.scroll;
+            if (e.ratio > 0.0005)
+                target = int(e.ratio * double(bar->maximum()) + 0.5);
+            bar->setValue(qBound(0, target, bar->maximum()));
+        } else if ((e.ratio > 0.01 || e.scroll > 0) && charCount > 20 && m_restoreTries < 30) {
             ++m_restoreTries;
             QTimer::singleShot(40, this, [this]() { tryRestoreScroll(); });
             return;
         }
-        const HistEntry e = m_pendingRestore;
-        if (e.charPos > 0 && doc->characterCount() > 1) {
-            QTextCursor c(doc);
-            c.setPosition(qMin(e.charPos, doc->characterCount() - 1));
-            m_browser->setTextCursor(c);
-            m_browser->ensureCursorVisible();
-        }
-        if (bar->maximum() > 0) {
-            int target = e.scroll;
-            if (e.ratio > 0.001) target = int(e.ratio * double(bar->maximum()) + 0.5);
-            bar->setValue(qBound(0, target, bar->maximum()));
-        }
-        if (m_restoreTries < 8) {
-            ++m_restoreTries;
-            QTimer::singleShot(50, this, [this]() { tryRestoreScroll(); });
-        }
+        ++m_restoreTries;
     }
+
     void navigateTo(const QString &title, const QString &html) {
-        if (!m_currentHtml.isEmpty() || !m_currentTitle.isEmpty())
+        // Предпочитаем снимок с клика (корректный scroll даже после async / processEvents)
+        if (m_hasClickSnapshot) {
+            m_history.append(m_clickSnapshot);
+            m_hasClickSnapshot = false;
+        } else if (!m_currentHtml.isEmpty() || !m_currentTitle.isEmpty()) {
             m_history.append(captureHistoryEntry());
-        m_currentTitle = title; m_currentHtml = html;
+        }
+        m_currentTitle = title;
+        m_currentHtml = html;
         m_isCommentaryMode = title.contains(QString::fromUtf8("комментарии"), Qt::CaseInsensitive)
             || title.contains(QString::fromUtf8("толкован"), Qt::CaseInsensitive)
             || title.contains(QString::fromUtf8("Переводы"), Qt::CaseInsensitive);
         updateFilterButtonState();
         applyPage();
-        if (m_browser && m_browser->verticalScrollBar()) m_browser->verticalScrollBar()->setValue(0);
+        // setHtml уже ставит в начало; явный setValue(0) не нужен
     }
+
     void goBack() {
         if (m_history.isEmpty()) return;
+        m_hasClickSnapshot = false;
         const HistEntry prev = m_history.takeLast();
-        m_currentTitle = prev.title; m_currentHtml = prev.html;
+        m_currentTitle = prev.title;
+        m_currentHtml = prev.html;
         m_isCommentaryMode = prev.title.contains(QString::fromUtf8("комментарии"), Qt::CaseInsensitive)
             || prev.title.contains(QString::fromUtf8("толкован"), Qt::CaseInsensitive)
             || prev.title.contains(QString::fromUtf8("Переводы"), Qt::CaseInsensitive);
@@ -1578,6 +1629,7 @@ public:
         applyPage();
         restoreScroll(prev);
     }
+
     void setFontPt(int pt)
     {
         m_fontPt = qBound(10, pt, 28);
@@ -1821,6 +1873,9 @@ public:
     bool m_nestedRequest = false;
     HistEntry m_pendingRestore;
     int m_restoreTries = 0;
+    // Снимок позиции в момент клика по ссылке (до любой навигации / async)
+    bool m_hasClickSnapshot = false;
+    HistEntry m_clickSnapshot;
 };
 
 class SmoothWheelFilter : public QObject
