@@ -54,6 +54,7 @@ private:
     void saveSettings();
     void wireView(BibleView *view);
     void applyPanelVisibility();
+    void equalizeSplitterSizes();
     QString panelKey(int index) const;
     int indexOfView(BibleView *view) const;
     void storeSplitterSizes();

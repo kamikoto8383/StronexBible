@@ -2,6 +2,8 @@
 #define BIBLEVIEW_H
 
 #include <QWidget>
+class QHBoxLayout;
+class QResizeEvent;
 #include "Module.h"
 
 class QComboBox;
@@ -57,7 +59,10 @@ public slots:
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
     bool eventFilter(QObject *obj, QEvent *event) override;
+
+    void updateNavCompactMode();
 
 private slots:
     void onBookChanged(int index);
@@ -128,7 +133,14 @@ private:
     QComboBox *m_chapterCombo = nullptr;
     QComboBox *m_verseCombo = nullptr;
     QLabel *m_chapterLabel = nullptr;
+    QLabel *m_bookNavLabel = nullptr;
     QLabel *m_chapterNavLabel = nullptr;
+    QLabel *m_verseNavLabel = nullptr;
+    QLabel *m_fontNavLabel = nullptr;
+    QHBoxLayout *m_navRow1Lay = nullptr;
+    QHBoxLayout *m_navRow2Lay = nullptr;
+    QWidget *m_navRow2Widget = nullptr;
+    bool m_navCompact = false;
     QLabel *m_moduleLabel = nullptr;
     QLabel *m_activeBanner = nullptr;
     QTextBrowser *m_textView = nullptr;

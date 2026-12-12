@@ -1,5 +1,6 @@
 #include <QUrl>
 #include <QPixmap>
+#include <QIcon>
 #include <QImage>
 #include <QPair>
 #include <functional>
@@ -29,6 +30,7 @@
 #include <QFontComboBox>
 #include <QStyle>
 #include <QPainter>
+#include <QPainterPath>
 #include <QtMath>
 #include <QPaintEvent>
 #include <QTabWidget>
@@ -2009,6 +2011,62 @@ static bool moduleLooksSynodal(const Module *m)
 
 /** Начала абзацев Синодального текста (сняты с RST+, где сохранены <pb/>):
  *  канонический номер книги (1–66), глава → номера стихов. */
+
+/** Простая монохромная иконка раскрытой книги (контур, высокая читаемость). */
+static QIcon makeOpenBookIcon(int px = 22)
+{
+    const int d = qMax(16, px);
+    QPixmap pm(d, d);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    const QColor ink(0xf5, 0xec, 0xd0);
+    QPen pen(ink, qMax(1.8, d * 0.09));
+    pen.setJoinStyle(Qt::RoundJoin);
+    pen.setCapStyle(Qt::RoundCap);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+
+    const qreal m = d * 0.12;
+    const qreal top = m;
+    const qreal bot = d - m;
+    const qreal midX = d * 0.50;
+    const qreal spineY = d * 0.42;
+
+    QPainterPath left;
+    left.moveTo(midX, spineY);
+    left.lineTo(m, top);
+    left.lineTo(m, bot);
+    left.lineTo(midX, bot - d * 0.06);
+    left.closeSubpath();
+    p.drawPath(left);
+
+    QPainterPath right;
+    right.moveTo(midX, spineY);
+    right.lineTo(d - m, top);
+    right.lineTo(d - m, bot);
+    right.lineTo(midX, bot - d * 0.06);
+    right.closeSubpath();
+    p.drawPath(right);
+
+    p.drawLine(QPointF(midX, spineY), QPointF(midX, bot - d * 0.06));
+
+    pen.setWidthF(qMax(1.2, d * 0.055));
+    p.setPen(pen);
+    const qreal ly1 = top + (bot - top) * 0.38;
+    const qreal ly2 = top + (bot - top) * 0.55;
+    const qreal ly3 = top + (bot - top) * 0.72;
+    p.drawLine(QPointF(m + d * 0.10, ly1), QPointF(midX - d * 0.08, ly1));
+    p.drawLine(QPointF(m + d * 0.10, ly2), QPointF(midX - d * 0.08, ly2));
+    p.drawLine(QPointF(m + d * 0.10, ly3), QPointF(midX - d * 0.12, ly3));
+    p.drawLine(QPointF(midX + d * 0.08, ly1), QPointF(d - m - d * 0.10, ly1));
+    p.drawLine(QPointF(midX + d * 0.08, ly2), QPointF(d - m - d * 0.10, ly2));
+    p.drawLine(QPointF(midX + d * 0.08, ly3), QPointF(d - m - d * 0.12, ly3));
+
+    return QIcon(pm);
+}
+
 static const QHash<QPair<int, int>, QVector<int>> &synodalParagraphStarts()
 {
     static QHash<QPair<int, int>, QVector<int>> index;
@@ -2267,7 +2325,21 @@ BibleView::BibleView(QWidget *parent)
     auto *searchLayout = new QHBoxLayout;
     searchLayout->setSpacing(4);
 
-    m_loadBtn = new QPushButton(QString::fromUtf8("Выбрать книгу…"), this);
+    m_loadBtn = new QPushButton(this);
+    m_loadBtn->setIcon(makeOpenBookIcon(26));
+    m_loadBtn->setIconSize(QSize(26, 26));
+    m_loadBtn->setFixedSize(40, 32);
+    m_loadBtn->setMaximumWidth(40);
+    m_loadBtn->setToolTip(QString::fromUtf8("Моя библиотека"));
+    m_loadBtn->setStyleSheet(QStringLiteral(
+        "QPushButton {"
+        "  border-radius:6px;"
+        "  border:1px solid #9a8060; background:#4a3a28;"
+        "  padding: 2px;"
+        "}"
+        "QPushButton:hover { background:#6a5438; border:1px solid #c4a882; }"
+        "QPushButton:pressed { background:#3a2e20; }"
+        "}"));
     searchLayout->addWidget(m_loadBtn);
     connect(m_loadBtn, &QPushButton::clicked, this, &BibleView::requestLoadModule);
 
@@ -2449,10 +2521,7 @@ BibleView::BibleView(QWidget *parent)
         }
 
 
-    // Навигация
-    auto *navLayout = new QHBoxLayout;
-    navLayout->setSpacing(4);
-
+    // Навигация (адаптивная: 1 строка / 2 строки при узкой панели)
     auto makeNavLabel = [this](const QString &text) {
         auto *lb = new QLabel(text, this);
         lb->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
@@ -2460,75 +2529,108 @@ BibleView::BibleView(QWidget *parent)
         return lb;
     };
 
-    navLayout->addWidget(makeNavLabel(QString::fromUtf8("Книга:")));
+    m_bookNavLabel = makeNavLabel(QString::fromUtf8("Книга:"));
+    m_bookNavLabel->setToolTip(QString::fromUtf8("Книга"));
     m_bookCombo = new AnchoredComboBox(this);
     m_bookCombo->setMinimumWidth(100);
+    m_bookCombo->setMaximumWidth(220);
     m_bookCombo->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    navLayout->addWidget(m_bookCombo);
+    m_bookCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_bookCombo->setMinimumContentsLength(6);
+    if (m_bookCombo->view())
+        m_bookCombo->view()->setTextElideMode(Qt::ElideRight);
 
     m_chapterNavLabel = makeNavLabel(QString::fromUtf8("Глава:"));
-    navLayout->addWidget(m_chapterNavLabel);
+    m_chapterNavLabel->setToolTip(QString::fromUtf8("Глава"));
     m_chapterCombo = new AnchoredComboBox(this);
-    m_chapterCombo->setMinimumWidth(56);
+    m_chapterCombo->setMinimumWidth(48);
+    m_chapterCombo->setMaximumWidth(72);
     m_chapterCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_chapterCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    navLayout->addWidget(m_chapterCombo);
 
     m_prevBtn = new QPushButton(QString::fromUtf8("◀"), this);
     m_prevBtn->setToolTip(QString::fromUtf8("Предыдущая глава (←)"));
     m_prevBtn->setFixedSize(28, 28);
     m_prevBtn->setMaximumWidth(28);
-    navLayout->addWidget(m_prevBtn);
 
     m_nextBtn = new QPushButton(QString::fromUtf8("▶"), this);
     m_nextBtn->setToolTip(QString::fromUtf8("Следующая глава (→)"));
     m_nextBtn->setFixedSize(28, 28);
     m_nextBtn->setMaximumWidth(28);
-    navLayout->addWidget(m_nextBtn);
 
     m_chapterLabel = new QLabel(this);
     m_chapterLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
     m_chapterLabel->setMinimumWidth(36);
-    navLayout->addWidget(m_chapterLabel);
 
-    navLayout->addSpacing(6);
-    navLayout->addWidget(makeNavLabel(QString::fromUtf8("Стих:")));
+    m_verseNavLabel = makeNavLabel(QString::fromUtf8("Стих:"));
+    m_verseNavLabel->setToolTip(QString::fromUtf8("Стих"));
     m_verseCombo = new AnchoredComboBox(this);
-    m_verseCombo->setMinimumWidth(52);
+    m_verseCombo->setMinimumWidth(48);
+    m_verseCombo->setMaximumWidth(72);
     m_verseCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_verseCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_verseCombo->setToolTip(QString::fromUtf8("Выбор стиха"));
-    navLayout->addWidget(m_verseCombo);
 
-    navLayout->addSpacing(6);
-    navLayout->addWidget(makeNavLabel(QString::fromUtf8("Шрифт:")));
+    m_fontNavLabel = makeNavLabel(QString::fromUtf8("Шрифт:"));
+    m_fontNavLabel->setToolTip(QString::fromUtf8("Размер шрифта"));
     auto *fontMinus = new QPushButton("A−", this);
-    fontMinus->setFixedWidth(36);
+    fontMinus->setFixedWidth(32);
     auto *fontPlus = new QPushButton("A+", this);
-    fontPlus->setFixedWidth(36);
+    fontPlus->setFixedWidth(32);
     m_fontLabel = new QLabel("13", this);
     m_fontLabel->setAlignment(Qt::AlignCenter);
     m_fontLabel->setFixedWidth(28);
     m_fontLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    // Плотный блок A− · размер · A+ (без разъезда)
     auto *fontBox = new QWidget(this);
+    fontBox->setObjectName(QStringLiteral("fontBox"));
     auto *fontLay = new QHBoxLayout(fontBox);
     fontLay->setContentsMargins(0, 0, 0, 0);
     fontLay->setSpacing(2);
     fontLay->addWidget(fontMinus);
     fontLay->addWidget(m_fontLabel);
     fontLay->addWidget(fontPlus);
-    navLayout->addWidget(fontBox);
     connect(fontMinus, &QPushButton::clicked, this, &BibleView::onFontSmaller);
     connect(fontPlus, &QPushButton::clicked, this, &BibleView::onFontBigger);
 
-    navLayout->addStretch();
-    mainLayout->addLayout(navLayout);
+    auto *navOuter = new QVBoxLayout;
+    navOuter->setContentsMargins(0, 0, 0, 0);
+    navOuter->setSpacing(2);
+    m_navRow1Lay = new QHBoxLayout;
+    m_navRow1Lay->setSpacing(4);
+    m_navRow1Lay->setContentsMargins(0, 0, 0, 0);
+    m_navRow2Widget = new QWidget(this);
+    m_navRow2Lay = new QHBoxLayout(m_navRow2Widget);
+    m_navRow2Lay->setSpacing(4);
+    m_navRow2Lay->setContentsMargins(0, 0, 0, 0);
+    navOuter->addLayout(m_navRow1Lay);
+    navOuter->addWidget(m_navRow2Widget);
+    mainLayout->addLayout(navOuter);
+
+    // Первичная раскладка — две строки (типичный режим 2–3 окон);
+    // updateNavCompactMode() подстроит после первого resize.
+    m_navCompact = true;
+    m_navRow1Lay->addWidget(m_bookNavLabel);
+    m_navRow1Lay->addWidget(m_bookCombo, 1);
+    m_navRow1Lay->addWidget(m_chapterNavLabel);
+    m_navRow1Lay->addWidget(m_chapterCombo);
+    m_navRow1Lay->addWidget(m_prevBtn);
+    m_navRow1Lay->addWidget(m_nextBtn);
+    m_navRow1Lay->addWidget(m_chapterLabel);
+    m_navRow2Lay->addWidget(m_verseNavLabel);
+    m_navRow2Lay->addWidget(m_verseCombo);
+    m_navRow2Lay->addSpacing(8);
+    m_navRow2Lay->addWidget(m_fontNavLabel);
+    m_navRow2Lay->addWidget(fontBox);
+    m_navRow2Lay->addStretch(1);
+    m_navRow2Widget->setVisible(true);
 
     connect(m_prevBtn, &QPushButton::clicked, this, &BibleView::onPrevChapter);
     connect(m_nextBtn, &QPushButton::clicked, this, &BibleView::onNextChapter);
     connect(m_verseCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &BibleView::onVerseChanged);
+
+    // После показа панели — подогнать компактный режим
+    QTimer::singleShot(0, this, [this]() { updateNavCompactMode(); });
 
 
         const bool para = appSettings().value(QStringLiteral("ui/showParagraphs"), false).toBool();
@@ -2695,6 +2797,123 @@ BibleView::BibleView(QWidget *parent)
     loadHistory();
 }
 
+
+
+void BibleView::updateNavCompactMode()
+{
+    if (!m_navRow1Lay || !m_navRow2Lay || !m_navRow2Widget)
+        return;
+
+    // Ширина области текста надёжнее, чем width() всей панели (боковая колонка
+    // может раздувать width и отключать компактный режим).
+    int refW = width();
+    if (m_textView && m_textView->isVisible() && m_textView->width() > 80)
+        refW = m_textView->width();
+    else if (m_contentSplitter && m_contentSplitter->width() > 80)
+        refW = m_contentSplitter->width();
+
+    // Две строки почти всегда при 2–3 окнах (FullHD ≈ 550–650 px на панель).
+    // Одна строка — только на очень широкой одиночной панели.
+    const bool twoRows = refW < 720;
+    const bool shortLabels = refW < 820;
+
+    const bool already =
+        (twoRows == m_navCompact)
+        && m_navRow1Lay->count() > 0
+        && (twoRows ? m_navRow2Widget->isVisible() : !m_navRow2Widget->isVisible());
+    // Подписи/лимиты книги всё равно обновляем при смене shortLabels
+    static bool lastShort = false;
+    if (already && lastShort == shortLabels)
+        return;
+    lastShort = shortLabels;
+    m_navCompact = twoRows;
+
+    auto *fontBox = findChild<QWidget *>(QStringLiteral("fontBox"));
+
+    auto setLab = [](QLabel *lb, const QString &text, const QString &tip) {
+        if (!lb)
+            return;
+        lb->setText(text);
+        lb->setToolTip(tip);
+        lb->setMinimumWidth(lb->fontMetrics().horizontalAdvance(text) + 4);
+    };
+    if (shortLabels) {
+        setLab(m_bookNavLabel, QString::fromUtf8("Кн.:"), QString::fromUtf8("Книга"));
+        setLab(m_chapterNavLabel, QString::fromUtf8("Гл.:"), QString::fromUtf8("Глава"));
+        setLab(m_verseNavLabel, QString::fromUtf8("Ст.:"), QString::fromUtf8("Стих"));
+        setLab(m_fontNavLabel, QString::fromUtf8("Шр.:"), QString::fromUtf8("Размер шрифта"));
+    } else {
+        setLab(m_bookNavLabel, QString::fromUtf8("Книга:"), QString::fromUtf8("Книга"));
+        setLab(m_chapterNavLabel, QString::fromUtf8("Глава:"), QString::fromUtf8("Глава"));
+        setLab(m_verseNavLabel, QString::fromUtf8("Стих:"), QString::fromUtf8("Стих"));
+        setLab(m_fontNavLabel, QString::fromUtf8("Шрифт:"), QString::fromUtf8("Размер шрифта"));
+    }
+
+    if (m_bookCombo) {
+        // Жёсткий потолок — длинные «Послание Иакова» не выталкивают соседей
+        m_bookCombo->setMinimumWidth(twoRows ? 72 : 90);
+        m_bookCombo->setMaximumWidth(twoRows ? 160 : 200);
+        m_bookCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        m_bookCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        m_bookCombo->setMinimumContentsLength(twoRows ? 5 : 8);
+        if (m_bookCombo->view())
+            m_bookCombo->view()->setTextElideMode(Qt::ElideRight);
+    }
+
+    auto strip = [](QLayout *lay) {
+        if (!lay)
+            return;
+        while (QLayoutItem *it = lay->takeAt(0))
+            delete it;
+    };
+    strip(m_navRow1Lay);
+    strip(m_navRow2Lay);
+
+    // Всегда: строка 1 = книга + глава + стрелки; строка 2 = стих + шрифт
+    // (при очень широкой панели можно собрать в одну — см. !twoRows)
+    if (twoRows) {
+        m_navRow1Lay->addWidget(m_bookNavLabel);
+        m_navRow1Lay->addWidget(m_bookCombo, 1);
+        m_navRow1Lay->addWidget(m_chapterNavLabel);
+        m_navRow1Lay->addWidget(m_chapterCombo);
+        m_navRow1Lay->addWidget(m_prevBtn);
+        m_navRow1Lay->addWidget(m_nextBtn);
+        m_navRow1Lay->addWidget(m_chapterLabel);
+        m_navRow1Lay->addStretch(0);
+
+        m_navRow2Lay->addWidget(m_verseNavLabel);
+        m_navRow2Lay->addWidget(m_verseCombo);
+        m_navRow2Lay->addSpacing(8);
+        m_navRow2Lay->addWidget(m_fontNavLabel);
+        if (fontBox)
+            m_navRow2Lay->addWidget(fontBox);
+        m_navRow2Lay->addStretch(1);
+        m_navRow2Widget->setVisible(true);
+    } else {
+        m_navRow1Lay->addWidget(m_bookNavLabel);
+        m_navRow1Lay->addWidget(m_bookCombo, 1);
+        m_navRow1Lay->addWidget(m_chapterNavLabel);
+        m_navRow1Lay->addWidget(m_chapterCombo);
+        m_navRow1Lay->addWidget(m_prevBtn);
+        m_navRow1Lay->addWidget(m_nextBtn);
+        m_navRow1Lay->addWidget(m_chapterLabel);
+        m_navRow1Lay->addSpacing(6);
+        m_navRow1Lay->addWidget(m_verseNavLabel);
+        m_navRow1Lay->addWidget(m_verseCombo);
+        m_navRow1Lay->addSpacing(6);
+        m_navRow1Lay->addWidget(m_fontNavLabel);
+        if (fontBox)
+            m_navRow1Lay->addWidget(fontBox);
+        m_navRow1Lay->addStretch(1);
+        m_navRow2Widget->setVisible(false);
+    }
+}
+
+void BibleView::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    updateNavCompactMode();
+}
 
 bool BibleView::eventFilter(QObject *obj, QEvent *event)
 {

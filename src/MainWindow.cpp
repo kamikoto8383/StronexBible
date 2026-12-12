@@ -334,7 +334,7 @@ void MainWindow::setupUi()
         box.setWindowTitle(QString::fromUtf8("О программе"));
         box.setIcon(QMessageBox::Information);
         box.setTextFormat(Qt::RichText);
-        box.setText(QString::fromUtf8("<b>StronexBible</b><br>Версия программы: <b>%1</b>").arg(ver.isEmpty() ? QStringLiteral("1.7.66") : ver));
+        box.setText(QString::fromUtf8("<b>StronexBible</b><br>Версия программы: <b>%1</b>").arg(ver.isEmpty() ? QStringLiteral("1.7.73") : ver));
         box.setInformativeText(QString::fromUtf8(
             "<p><b>Назначение</b><br>"
             "Программа для изучения Библии: переводы, подстрочники, номера Стронга, "
@@ -395,7 +395,7 @@ void MainWindow::setupUi()
         auto *view = new BibleView(m_splitter);
         view->setObjectName(QStringLiteral("panel%1").arg(i));
         m_splitter->addWidget(view);
-        m_splitter->setStretchFactor(i, 0);
+        m_splitter->setStretchFactor(i, 1); // равный рост при ресайзе окна
         wireView(view);
         m_views.append(view);
     }
@@ -466,18 +466,52 @@ void MainWindow::setupUi()
     QTimer::singleShot(200, this, [this]() { updateSplitRatioIndicator(); });
 }
 
+void MainWindow::equalizeSplitterSizes()
+{
+    if (!m_splitter || m_panelCount < 1)
+        return;
+    int total = m_splitter->width();
+    if (total < 120) {
+        // ещё не отрисовали — повторим чуть позже
+        QTimer::singleShot(50, this, [this]() { equalizeSplitterSizes(); });
+        return;
+    }
+    const int n = m_panelCount;
+    const int each = total / n;
+    int rem = total - each * n;
+    QList<int> neu;
+    for (int i = 0; i < m_views.size(); ++i) {
+        if (i < n) {
+            int w = each + (rem > 0 ? 1 : 0);
+            if (rem > 0)
+                --rem;
+            neu << qMax(120, w);
+        } else {
+            neu << 0;
+        }
+    }
+    m_splitter->setSizes(neu);
+    storeSplitterSizes();
+    updateSplitRatioIndicator();
+    // панелям — пересчитать компактную навигацию под новую ширину
+    for (int i = 0; i < m_views.size() && i < n; ++i) {
+        if (m_views[i])
+            m_views[i]->updateGeometry();
+    }
+}
+
 void MainWindow::setPanelCount(int count)
 {
     if (count < 1) count = 1;
     if (count > MaxPanels) count = MaxPanels;
     if (count == m_panelCount && !m_views.isEmpty()) {
-        // обновить галочку
         if (count >= 1 && count <= MaxPanels && m_windowActions[count - 1])
             m_windowActions[count - 1]->setChecked(true);
+        // Повторный выбор «N окон» — снова выровнять ширины
+        QTimer::singleShot(0, this, [this]() { equalizeSplitterSizes(); });
         return;
     }
 
-    storeSplitterSizes();
     m_panelCount = count;
     applyPanelVisibility();
 
@@ -487,32 +521,9 @@ void MainWindow::setPanelCount(int count)
     appSettings().setValue(QStringLiteral("ui/panelCount"), m_panelCount);
     appSettings().sync();
 
-    // Равномерно раздать ширину новым панелям, если нет сохранённых размеров
-    QTimer::singleShot(0, this, [this]() {
-        if (!m_splitter) return;
-        QList<int> sizes = m_splitter->sizes();
-        int visible = 0;
-        int total = 0;
-        for (int i = 0; i < sizes.size() && i < m_views.size(); ++i) {
-            if (m_views[i] && m_views[i]->isVisible()) {
-                visible++;
-                total += sizes[i];
-            }
-        }
-        if (visible < 1) return;
-        if (total < 100)
-            total = m_splitter->width() > 100 ? m_splitter->width() : 800;
-        const int each = total / visible;
-        QList<int> neu;
-        for (int i = 0; i < m_views.size(); ++i) {
-            if (m_views[i] && m_views[i]->isVisible())
-                neu << each;
-            else
-                neu << 0;
-        }
-        m_splitter->setSizes(neu);
-        storeSplitterSizes();
-    });
+    // Всегда равные доли при смене числа окон
+    QTimer::singleShot(0, this, [this]() { equalizeSplitterSizes(); });
+    QTimer::singleShot(80, this, [this]() { equalizeSplitterSizes(); });
 
     if (m_statusLabel)
         m_statusLabel->setText(QString::fromUtf8("Окон: %1").arg(m_panelCount));
@@ -614,6 +625,12 @@ void MainWindow::applySplitterSizes()
 {
     if (!m_splitter)
         return;
+    // При 2–3 окнах всегда равные доли. Сохранённый перекос больше не применяем —
+    // именно он давал «среднее окно огромное» (27·46·27).
+    if (m_panelCount >= 2) {
+        equalizeSplitterSizes();
+        return;
+    }
     QSettings &st = appSettings();
     const QString raw = st.value(QStringLiteral("ui/splitSizes")).toString();
     if (!raw.isEmpty()) {
@@ -623,24 +640,12 @@ void MainWindow::applySplitterSizes()
             sizes << p.toInt();
         while (sizes.size() < m_views.size())
             sizes << 0;
-        // Обнулить скрытые
         for (int i = 0; i < sizes.size() && i < m_views.size(); ++i) {
             if (i >= m_panelCount)
                 sizes[i] = 0;
             else if (sizes[i] < 40)
                 sizes[i] = 200;
         }
-        m_splitter->setSizes(sizes);
-        return;
-    }
-    // Старый формат left/right
-    int left = st.value(QStringLiteral("ui/splitLeft"), -1).toInt();
-    int right = st.value(QStringLiteral("ui/splitRight"), -1).toInt();
-    if (left > 50 && right > 50 && m_panelCount == 2 && m_views.size() >= 2) {
-        QList<int> sizes;
-        sizes << left << right;
-        for (int i = 2; i < m_views.size(); ++i)
-            sizes << 0;
         m_splitter->setSizes(sizes);
     }
 }
@@ -1035,11 +1040,13 @@ void MainWindow::saveSettings()
 void MainWindow::showEvent(QShowEvent *event)
 {
     QMainWindow::showEvent(event);
-    QTimer::singleShot(50, this, [this]() { applySplitterSizes(); });
-    QTimer::singleShot(250, this, [this]() { applySplitterSizes(); });
+    // Не восстанавливаем перекошенные доли — всегда равные окна.
+    // (раньше applySplitterSizes() после equalize снова ставил 27·46·27)
+    QTimer::singleShot(30, this, [this]() { equalizeSplitterSizes(); });
+    QTimer::singleShot(150, this, [this]() { equalizeSplitterSizes(); });
     if (!m_uiRestored) {
         m_uiRestored = true;
-        QTimer::singleShot(600, this, [this]() { applySplitterSizes(); });
+        QTimer::singleShot(400, this, [this]() { equalizeSplitterSizes(); });
     }
 }
 
