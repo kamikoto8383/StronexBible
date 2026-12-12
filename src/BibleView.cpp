@@ -1106,6 +1106,72 @@ static QString stripGreekInterlinear(const QString &html)
     return out;
 }
 
+/** Делает кликабельными греческие и еврейские слова в «Справке».
+ *  Клик открывает статью слова/Стронга в том же окне (w://word). */
+static QString linkifyOrigLangWords(const QString &html)
+{
+    if (html.isEmpty())
+        return html;
+
+    // Границы уже существующих ссылок: внутрь <a> новые вставлять нельзя
+    QVector<QPair<int, int>> anchorRanges;
+    {
+        static const QRegularExpression reAnchor(
+            QStringLiteral("<a\\b[^>]*>.*?</a>"),
+            QRegularExpression::CaseInsensitiveOption
+                | QRegularExpression::DotMatchesEverythingOption);
+        auto ai = reAnchor.globalMatch(html);
+        while (ai.hasNext()) {
+            const auto am = ai.next();
+            anchorRanges.append({int(am.capturedStart()), int(am.capturedEnd())});
+        }
+    }
+    auto insideAnchor = [&](int p) {
+        for (const auto &r : anchorRanges) {
+            if (p >= r.first && p < r.second)
+                return true;
+        }
+        return false;
+    };
+
+    // Греческий (в т.ч. Extended) и иврит; диакритика/огласовки идут в продолжение
+    static const QRegularExpression reWord(
+        QString::fromUtf8(
+            R"(([\x{0370}-\x{03FF}\x{1F00}-\x{1FFF}\x{0590}-\x{05FF}][\x{0370}-\x{03FF}\x{1F00}-\x{1FFF}\x{0590}-\x{05FF}\x{0300}-\x{036F}\x{05B0}-\x{05C7}]*))"),
+        QRegularExpression::UseUnicodePropertiesOption);
+
+    QString out;
+    int pos = 0;
+    auto it = reWord.globalMatch(html);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        const int from = int(m.capturedStart());
+        const int to = int(m.capturedEnd());
+        if (from < pos)
+            continue;
+        // не трогать теги и атрибуты
+        const int lastLt = html.lastIndexOf(QLatin1Char('<'), from);
+        const int lastGt = html.lastIndexOf(QLatin1Char('>'), from);
+        if (lastLt > lastGt)
+            continue;
+        if (insideAnchor(from))
+            continue;
+        const QString word = m.captured(1);
+        if (word.size() < 2)
+            continue;
+        const QString href = QStringLiteral("w://word?g=%1&m=&s=&morph=")
+                                 .arg(QString::fromUtf8(QUrl::toPercentEncoding(word)));
+        out += html.mid(pos, from - pos);
+        out += QStringLiteral(
+                   "<a href='%1' title='Статья: %2' style='text-decoration:none;"
+                   "border-bottom:1px dotted #b09070;cursor:pointer;'>%3</a>")
+                   .arg(href.toHtmlEscaped(), word.toHtmlEscaped(), word.toHtmlEscaped());
+        pos = to;
+    }
+    out += html.mid(pos);
+    return out;
+}
+
 /** Делает кликабельными номера Стронга: G1247, (G5319), H7225. */
 static QString linkifyStrongNums(const QString &html)
 {
@@ -1461,6 +1527,8 @@ public:
             body = linkifyStrongNums(body);
         else
             body = stripStrongNums(body);
+        // Греческие/еврейские слова в статьях тоже кликабельны
+        body = linkifyOrigLangWords(body);
         m_browser->setHtml(wrapHtml(body));
         if (m_backBtn)
             m_backBtn->setEnabled(!m_history.isEmpty());
