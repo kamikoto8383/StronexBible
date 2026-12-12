@@ -2793,7 +2793,7 @@ BibleView::BibleView(QWidget *parent)
     auto *histLay = new QVBoxLayout(histPage);
     histLay->setContentsMargins(4, 4, 4, 4);
     histLay->addWidget(new QLabel(QString::fromUtf8(
-        "Места чтения (модуль, книга, глава:стих):"), histPage));
+        "Места чтения (книга · модуль):"), histPage));
     m_historyList = new QListWidget(histPage);
     histLay->addWidget(m_historyList, 1);
     connect(m_historyList, &QListWidget::itemDoubleClicked, this, &BibleView::onHistoryClicked);
@@ -5595,7 +5595,9 @@ void BibleView::addHistoryEntry(int book, int chapter, int verse)
     QString bookName = modName;
     for (const auto &b : m_module->books()) {
         if (b.id == book) {
-            bookName = b.fullName;
+            // fullName для подсказки; shortName / канон. аббр. — в списке
+            bookName = !b.fullName.isEmpty() ? b.fullName
+                     : (!b.shortName.isEmpty() ? b.shortName : modName);
             break;
         }
     }
@@ -5629,6 +5631,63 @@ void BibleView::saveHistory()
     // уже пишется в addHistoryEntry / onClearHistory
 }
 
+/** Короткое имя модуля для списков: (НРП) / Син / Винок. … */
+static QString shortModuleLabel(const QString &fullName)
+{
+    if (fullName.isEmpty())
+        return QString::fromUtf8("?");
+    // Явная аббревиатура в скобках: «Новый русский перевод (НРП), 2023»
+    static const QRegularExpression reParen(
+        QStringLiteral("\\(([^)]{1,16})\\)"));
+    const auto pm = reParen.match(fullName);
+    if (pm.hasMatch()) {
+        const QString inside = pm.captured(1).trimmed();
+        if (!inside.isEmpty() && inside.size() <= 12)
+            return inside;
+    }
+    const QString n = fullName.toLower();
+    if (n.contains(QString::fromUtf8("синодальн")))
+        return QString::fromUtf8("Син");
+    if (n.contains(QString::fromUtf8("винокур")))
+        return QString::fromUtf8("Винок.");
+    if (n.contains(QString::fromUtf8("радостн")))
+        return QString::fromUtf8("РВ");
+    if (n.contains(QString::fromUtf8("подстроч"))
+        || n.contains(QLatin1String("interlinear"))
+        || n.contains(QString::fromUtf8("греческ")))
+        return QString::fromUtf8("Подстр.");
+    if (n.contains(QString::fromUtf8("церковнослав")) || n.contains(QLatin1String("цсл")))
+        return QString::fromUtf8("ЦСЛ");
+    if (n.contains(QLatin1String("kjv")) || n.contains(QString::fromUtf8("корол")))
+        return QStringLiteral("KJV");
+    if (n.contains(QLatin1String("esv")))
+        return QStringLiteral("ESV");
+    if (n.contains(QLatin1String("nasb")))
+        return QStringLiteral("NASB");
+    // Первая часть до запятой / тире, усечённая
+    QString cut = fullName.section(QLatin1Char(','), 0, 0);
+    cut = cut.section(QString::fromUtf8("—"), 0, 0).section(QLatin1Char('-'), 0, 0).trimmed();
+    if (cut.size() > 14)
+        cut = cut.left(12) + QString::fromUtf8("…");
+    return cut.isEmpty() ? fullName.left(12) : cut;
+}
+
+/** Место для строки истории: «Наум 1:1» (канонич. аббр. или имя из записи). */
+static QString historyPlaceLabel(int bookId, int chapter, int verse, const QString &bookName)
+{
+    QString bookPart;
+    if (bookId >= 1 && bookId <= 66)
+        bookPart = Module::bookAbbr(bookId);
+    if (bookPart.isEmpty() || bookPart == QString::number(bookId)) {
+        bookPart = bookName.trimmed();
+        if (bookPart.size() > 18)
+            bookPart = bookPart.left(16) + QString::fromUtf8("…");
+    }
+    if (verse > 0)
+        return QStringLiteral("%1 %2:%3").arg(bookPart).arg(chapter).arg(verse);
+    return QStringLiteral("%1 %2").arg(bookPart).arg(chapter);
+}
+
 void BibleView::refreshHistoryList()
 {
     if (!m_historyList)
@@ -5645,15 +5704,19 @@ void BibleView::refreshHistoryList()
         const int chapter = p[2].toInt();
         const int verse = p[3].toInt();
         const QString bookName = p[4];
-        QString label = QString::fromUtf8("%1 — %2 %3:%4")
-                            .arg(mod, bookName)
-                            .arg(chapter)
-                            .arg(verse);
+        const QString place = historyPlaceLabel(book, chapter, verse, bookName);
+        const QString modShort = shortModuleLabel(mod);
+        // «Наум 1:1 · НРП» — сначала место, модуль коротко
+        const QString label = QString::fromUtf8("%1 · %2").arg(place, modShort);
         auto *item = new QListWidgetItem(label, m_historyList);
         item->setData(Qt::UserRole, mod);
         item->setData(Qt::UserRole + 1, book);
         item->setData(Qt::UserRole + 2, chapter);
         item->setData(Qt::UserRole + 3, verse);
+        item->setToolTip(QString::fromUtf8("%1\n%2 %3:%4")
+                             .arg(mod, bookName)
+                             .arg(chapter)
+                             .arg(verse));
     }
 }
 
