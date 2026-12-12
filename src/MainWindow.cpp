@@ -132,6 +132,12 @@ void MainWindow::wireView(BibleView *view)
     connect(view, &BibleView::requestLoadModule, this, [this, view]() {
         openModuleManagerFor(view, false); // «Моя библиотека» — выбор книги
     });
+    connect(view, &BibleView::requestClosePanel, this, [this, view]() {
+        closePanel(view);
+    });
+    connect(view, &BibleView::requestAddPanel, this, [this]() {
+        addPanel();
+    });
     connect(view, &BibleView::requestOpenReference, this, [this, view](const QString &bookName, int chapter, int verse) {
         // Предпочитаем синодальный перевод
         Module *syn = nullptr;
@@ -334,7 +340,7 @@ void MainWindow::setupUi()
         box.setWindowTitle(QString::fromUtf8("О программе"));
         box.setIcon(QMessageBox::Information);
         box.setTextFormat(Qt::RichText);
-        box.setText(QString::fromUtf8("<b>StronexBible</b><br>Версия программы: <b>%1</b>").arg(ver.isEmpty() ? QStringLiteral("1.7.73") : ver));
+        box.setText(QString::fromUtf8("<b>StronexBible</b><br>Версия программы: <b>%1</b>").arg(ver.isEmpty() ? QStringLiteral("1.7.74") : ver));
         box.setInformativeText(QString::fromUtf8(
             "<p><b>Назначение</b><br>"
             "Программа для изучения Библии: переводы, подстрочники, номера Стронга, "
@@ -498,6 +504,79 @@ void MainWindow::equalizeSplitterSizes()
         if (m_views[i])
             m_views[i]->updateGeometry();
     }
+    updatePanelChrome();
+}
+
+void MainWindow::updatePanelChrome()
+{
+    const int n = m_panelCount;
+    for (int i = 0; i < m_views.size(); ++i) {
+        BibleView *v = m_views[i];
+        if (!v)
+            continue;
+        const bool visible = (i < n);
+        if (!visible)
+            continue;
+        const bool canClose = (n > 1);
+        const bool canAdd = (i == n - 1) && (n < MaxPanels);
+        v->setPanelChrome(canClose, canAdd);
+    }
+}
+
+void MainWindow::closePanel(BibleView *view)
+{
+    const int idx = indexOfView(view);
+    if (idx < 0 || m_panelCount <= 1)
+        return;
+
+    // Закрываем именно эту панель: сдвигаем её в конец видимых, затем уменьшаем число окон
+    if (idx < m_panelCount - 1) {
+        m_views.removeAt(idx);
+        m_views.insert(m_panelCount - 1, view);
+        for (int i = 0; i < m_views.size(); ++i) {
+            if (m_views[i])
+                m_splitter->insertWidget(i, m_views[i]);
+        }
+    }
+
+    // Если закрыли активную — подсветим соседнюю
+    setPanelCount(m_panelCount - 1);
+    if (!m_views.isEmpty() && m_views[0])
+        setActivePanel(m_views[0]);
+    if (m_statusLabel)
+        m_statusLabel->setText(QString::fromUtf8("Окно закрыто · осталось: %1").arg(m_panelCount));
+}
+
+void MainWindow::addPanel()
+{
+    if (m_panelCount >= MaxPanels)
+        return;
+
+    // Исходная панель — активная или последняя видимая
+    BibleView *src = nullptr;
+    for (BibleView *v : m_views) {
+        if (v && v->isVisible() && v->isActiveHighlight()) {
+            src = v;
+            break;
+        }
+    }
+    if (!src && m_panelCount > 0 && m_panelCount <= m_views.size())
+        src = m_views[m_panelCount - 1];
+
+    const int newIdx = m_panelCount;
+    setPanelCount(m_panelCount + 1);
+
+    BibleView *dst = (newIdx >= 0 && newIdx < m_views.size()) ? m_views[newIdx] : nullptr;
+    if (src && dst) {
+        if (src->module()) {
+            dst->setModule(src->module());
+            dst->goTo(src->currentBook(), src->currentChapter(),
+                      src->currentVerse() > 0 ? src->currentVerse() : 1);
+        }
+        setActivePanel(dst);
+    }
+    if (m_statusLabel)
+        m_statusLabel->setText(QString::fromUtf8("Окно добавлено · всего: %1").arg(m_panelCount));
 }
 
 void MainWindow::setPanelCount(int count)
@@ -509,6 +588,7 @@ void MainWindow::setPanelCount(int count)
             m_windowActions[count - 1]->setChecked(true);
         // Повторный выбор «N окон» — снова выровнять ширины
         QTimer::singleShot(0, this, [this]() { equalizeSplitterSizes(); });
+        updatePanelChrome();
         return;
     }
 
@@ -524,6 +604,7 @@ void MainWindow::setPanelCount(int count)
     // Всегда равные доли при смене числа окон
     QTimer::singleShot(0, this, [this]() { equalizeSplitterSizes(); });
     QTimer::singleShot(80, this, [this]() { equalizeSplitterSizes(); });
+    updatePanelChrome();
 
     if (m_statusLabel)
         m_statusLabel->setText(QString::fromUtf8("Окон: %1").arg(m_panelCount));

@@ -55,6 +55,9 @@ private:
     void wireView(BibleView *view);
     void applyPanelVisibility();
     void equalizeSplitterSizes();
+    void closePanel(BibleView *view);
+    void addPanel();
+    void updatePanelChrome();
     QString panelKey(int index) const;
     int indexOfView(BibleView *view) const;
     void storeSplitterSizes();

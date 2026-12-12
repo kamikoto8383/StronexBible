@@ -39,6 +39,8 @@ public:
     void restoreContentSplitter();
     void setActiveHighlight(bool active);
     bool isActiveHighlight() const { return m_activeHighlight; }
+    /** Крестик и «+» на шапке панели (управление числом окон). */
+    void setPanelChrome(bool canClose, bool canAdd);
     QWidget *sidePanelWidget() const { return m_sidePanel; }
 
     // Синхронный скролл: доля 0.0–1.0
@@ -48,6 +50,8 @@ public:
 
 signals:
     void requestLoadModule();
+    void requestClosePanel();
+    void requestAddPanel();
     /** Открыть ссылку (книга/глава/стих) в синодальном переводе активного окна */
     void requestOpenReference(const QString &bookName, int chapter, int verse);
     void verseChanged(int book, int chapter, int verse);
@@ -146,6 +150,8 @@ private:
     QTextBrowser *m_textView = nullptr;
     QSplitter *m_contentSplitter = nullptr;
     QPushButton *m_loadBtn = nullptr;
+    QPushButton *m_closeBtn = nullptr;
+    QPushButton *m_addBtn = nullptr;
     QPushButton *m_prevBtn = nullptr;
     QPushButton *m_nextBtn = nullptr;
     QPushButton *m_strongBtn = nullptr;

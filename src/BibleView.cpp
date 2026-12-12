@@ -2316,9 +2316,50 @@ BibleView::BibleView(QWidget *parent)
     mainLayout->setSpacing(4);
 
     auto *topLayout = new QHBoxLayout;
+    topLayout->setSpacing(4);
     m_moduleLabel = new QLabel(QString::fromUtf8("Модуль не выбран"), this);
     m_moduleLabel->setStyleSheet("font-weight: 600;");
+    m_moduleLabel->setMinimumWidth(40);
     topLayout->addWidget(m_moduleLabel, 1);
+
+    // «+» — добавить окно справа (только на крайней панели)
+    m_addBtn = new QPushButton(QString::fromUtf8("+"), this);
+    m_addBtn->setFixedSize(26, 24);
+    m_addBtn->setToolTip(QString::fromUtf8("Добавить окно"));
+    m_addBtn->setCursor(Qt::PointingHandCursor);
+    m_addBtn->setStyleSheet(QStringLiteral(
+        "QPushButton {"
+        "  font-weight:700; font-size:16px; border-radius:6px;"
+        "  border:1px solid #7a9a6a; background:#3a4a32; color:#c8e6b0;"
+        "  padding:0;"
+        "}"
+        "QPushButton:hover { background:#4a6a40; border:1px solid #a8d090; color:#f0ffe0; }"
+        "QPushButton:pressed { background:#2a3a22; }"
+        "QPushButton:disabled { background:#2a2a28; color:#666; border:1px solid #444; }"
+    ));
+    m_addBtn->setVisible(false);
+    topLayout->addWidget(m_addBtn, 0, Qt::AlignRight | Qt::AlignVCenter);
+    connect(m_addBtn, &QPushButton::clicked, this, &BibleView::requestAddPanel);
+
+    // «×» — закрыть это окно
+    m_closeBtn = new QPushButton(QString::fromUtf8("×"), this);
+    m_closeBtn->setFixedSize(26, 24);
+    m_closeBtn->setToolTip(QString::fromUtf8("Закрыть окно"));
+    m_closeBtn->setCursor(Qt::PointingHandCursor);
+    m_closeBtn->setStyleSheet(QStringLiteral(
+        "QPushButton {"
+        "  font-weight:700; font-size:16px; border-radius:6px;"
+        "  border:1px solid #8a6a6a; background:#4a3232; color:#e8b0b0;"
+        "  padding:0;"
+        "}"
+        "QPushButton:hover { background:#8a3030; border:1px solid #e08080; color:#fff0f0; }"
+        "QPushButton:pressed { background:#5a2020; }"
+        "QPushButton:disabled { background:#2a2a28; color:#666; border:1px solid #444; }"
+    ));
+    m_closeBtn->setVisible(false);
+    topLayout->addWidget(m_closeBtn, 0, Qt::AlignRight | Qt::AlignVCenter);
+    connect(m_closeBtn, &QPushButton::clicked, this, &BibleView::requestClosePanel);
+
     mainLayout->addLayout(topLayout);
 
     // Поиск + выбрать книгу + значки (порядок: книга, значки, поиск)
@@ -2798,6 +2839,19 @@ BibleView::BibleView(QWidget *parent)
 }
 
 
+
+
+void BibleView::setPanelChrome(bool canClose, bool canAdd)
+{
+    if (m_closeBtn) {
+        m_closeBtn->setVisible(canClose);
+        m_closeBtn->setEnabled(canClose);
+    }
+    if (m_addBtn) {
+        m_addBtn->setVisible(canAdd);
+        m_addBtn->setEnabled(canAdd);
+    }
+}
 
 void BibleView::updateNavCompactMode()
 {
