@@ -2103,6 +2103,63 @@ QVector<int> Module::verseNumbers(int book, int chapter) const
 }
 
 
+QVector<QPair<int, int>> Module::paragraphRanges(int book, int chapter) const
+{
+    QVector<QPair<int, int>> out;
+    if (!openDatabase())
+        return out;
+
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral(
+        "SELECT verse, text FROM verses WHERE book = ? AND chapter = ? ORDER BY verse"));
+    query.addBindValue(book);
+    query.addBindValue(chapter);
+    if (!query.exec())
+        return out;
+
+    // <pb/> внутри сносок не считается границей абзаца
+    static const QRegularExpression reFootnote(
+        QStringLiteral("<f>.*?</f>"), QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression rePb(
+        QStringLiteral("<pb\\s*/?>"), QRegularExpression::CaseInsensitiveOption);
+
+    QVector<int> starts;
+    int firstVerse = -1;
+    int maxVerse = 0;
+    while (query.next()) {
+        const int v = query.value(0).toInt();
+        if (v <= 0) // вступление к главе не оборачиваем
+            continue;
+        if (firstVerse < 0)
+            firstVerse = v;
+        maxVerse = v;
+        QString text = query.value(1).toString();
+        text.remove(reFootnote);
+        if (rePb.match(text).hasMatch())
+            starts.append(v);
+    }
+    if (firstVerse < 0 || starts.isEmpty())
+        return out; // маркеров абзацев в модуле нет
+
+    // Глава всегда начинается с абзаца
+    if (starts.first() != firstVerse)
+        starts.prepend(firstVerse);
+
+    QVector<int> uniq;
+    for (int s : starts) {
+        if (uniq.isEmpty() || uniq.last() != s)
+            uniq.append(s);
+    }
+    for (int i = 0; i < uniq.size(); ++i) {
+        const int from = uniq.at(i);
+        const int to = (i + 1 < uniq.size()) ? uniq.at(i + 1) - 1 : maxVerse;
+        if (to >= from)
+            out.append({from, to});
+    }
+    return out;
+}
+
+
 QString Module::bookNameById(int id) const
 {
     for (const auto &b : m_books)
@@ -3679,6 +3736,66 @@ QString Module::lookupInDictionaries(const QString &topicIn)
             c.remove(ord.takeFirst());
     }
     return combined;
+}
+
+
+QString Module::lookupParagraphArticle(const Module *source, int book, int chapter, int verse)
+{
+    if (!source || book <= 0 || chapter <= 0 || verse <= 0)
+        return {};
+
+    static QHash<QString, QString> s_cache;
+    const QString cacheKey = QStringLiteral("%1|%2|%3|%4")
+                                 .arg(source->name())
+                                 .arg(book).arg(chapter).arg(verse);
+    if (s_cache.contains(cacheKey))
+        return s_cache.value(cacheKey);
+
+    QString result;
+    for (const QString &root : dictionaryModuleRoots()) {
+        QDir dir(root);
+        if (!dir.exists())
+            continue;
+        for (const QString &folder : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            Module mod(dir.absoluteFilePath(folder));
+            if (!mod.isValid())
+                continue;
+            const QString t = mod.type().toLower();
+            const QString n = mod.name().toLower();
+            const bool isSyntax =
+                t.contains(QLatin1String("syntax")) || t.contains(QString::fromUtf8("синтакс"))
+                || n.contains(QString::fromUtf8("синтаксис")) || n.contains(QLatin1String("syntax"));
+            if (!isSyntax)
+                continue;
+
+            const int b = mod.findBookIdMatching(source, book);
+            if (b <= 0)
+                continue;
+
+            // Статья ровно на первом стихе абзаца; иначе ближайшая не позже него
+            QString text = mod.getVerseText(b, chapter, verse);
+            if (text.trimmed().isEmpty()) {
+                int prev = -1;
+                for (int v : mod.verseNumbers(b, chapter)) {
+                    if (v <= verse && v > prev)
+                        prev = v;
+                }
+                if (prev > 0)
+                    text = mod.getVerseText(b, chapter, prev);
+            }
+            if (!text.trimmed().isEmpty()) {
+                result = text;
+                break;
+            }
+        }
+        if (!result.isEmpty())
+            break;
+    }
+
+    if (s_cache.size() > 300)
+        s_cache.clear();
+    s_cache.insert(cacheKey, result);
+    return result;
 }
 
 

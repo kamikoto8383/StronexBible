@@ -2,5 +2,6 @@
 <RCC version="1.0">
 <qresource prefix="/">
     <file>bibleapp.png</file>
+    <file>synodal_paragraphs.txt</file>
 </qresource>
 </RCC>

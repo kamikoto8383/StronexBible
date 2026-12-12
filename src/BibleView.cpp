@@ -12,6 +12,7 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QHash>
+#include <QFile>
 #include <QUrlQuery>
 #include <algorithm>
 #include <QVector>
@@ -1938,6 +1939,81 @@ static bool moduleLooksSynodal(const Module *m)
         || n.contains(QString::fromUtf8("синодальный"));
 }
 
+/** Начала абзацев Синодального текста (сняты с RST+, где сохранены <pb/>):
+ *  канонический номер книги (1–66), глава → номера стихов. */
+static const QHash<QPair<int, int>, QVector<int>> &synodalParagraphStarts()
+{
+    static QHash<QPair<int, int>, QVector<int>> index;
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        QFile f(QStringLiteral(":/synodal_paragraphs.txt"));
+        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QList<QByteArray> lines = f.readAll().split('\n');
+            for (const QByteArray &line : lines) {
+                const QList<QByteArray> parts = line.simplified().split(' ');
+                if (parts.size() != 3)
+                    continue;
+                index[{parts.at(0).toInt(), parts.at(1).toInt()}].append(parts.at(2).toInt());
+            }
+        }
+    }
+    return index;
+}
+
+/** Диапазоны абзацев главы: сначала маркеры самого модуля (<pb/>),
+ *  затем индекс Синодального текста. Пусто — абзацы неизвестны. */
+static QVector<QPair<int, int>> paragraphRangesFor(const Module *m, int book, int chapter)
+{
+    if (!m)
+        return {};
+    const QVector<QPair<int, int>> own = m->paragraphRanges(book, chapter);
+    if (!own.isEmpty())
+        return own;
+
+    int canon = canonicalBookNumber(m->bookShortNameById(book));
+    if (canon <= 0)
+        canon = canonicalBookNumber(m->bookNameById(book));
+    if (canon <= 0 && m->books().size() == 66) {
+        // канонический порядок книг в модуле
+        for (int i = 0; i < m->books().size(); ++i) {
+            if (m->books().at(i).id == book) {
+                canon = i + 1;
+                break;
+            }
+        }
+    }
+    if (canon <= 0)
+        return {};
+    const auto it = synodalParagraphStarts().constFind({canon, chapter});
+    if (it == synodalParagraphStarts().constEnd())
+        return {};
+    const int maxV = m->verseCount(book, chapter);
+    if (maxV <= 0)
+        return {};
+
+    QVector<QPair<int, int>> ranges;
+    for (int i = 0; i < it->size(); ++i) {
+        const int from = it->at(i);
+        if (from > maxV)
+            break;
+        const int to = (i + 1 < it->size()) ? it->at(i + 1) - 1 : maxV;
+        ranges.append({from, qMin(to, maxV)});
+    }
+    // Поэзия: в RST+ каждый стих отмечен как «абзац» (перенос строки).
+    // Тогда абзац не имеет смысла дробить по стиху — берём главу целиком
+    // (псалом/глава пророка как смысловая единица).
+    if (ranges.size() >= 3) {
+        int singles = 0;
+        for (const auto &r : ranges)
+            if (r.first == r.second)
+                ++singles;
+        if (singles * 5 >= ranges.size() * 4)
+            return {{ranges.first().first, ranges.last().second}};
+    }
+    return ranges;
+}
+
 static QStringList russianStopWords()
 {
     static const QStringList sw = {
@@ -2006,8 +2082,36 @@ static QStringList extractKeywords(const QString &plain, int maxCount = 8)
     return out;
 }
 
-/** Группирует стихи главы в смысловые блоки и добавляет боковую ¶-скобку. */
-static QString wrapSynodalParagraphs(const QString &html, int book, int chapter)
+/** Боковая ¶-скобка вокруг блока стихов (границы включительно). */
+static QString paragraphBraceBlock(const QString &body, int book, int chapter,
+                                   int vFrom, int vTo)
+{
+    const QString refLabel = (vFrom == vTo)
+        ? QString::number(vFrom)
+        : QStringLiteral("%1–%2").arg(vFrom).arg(vTo);
+    const QString href = QStringLiteral("para:%1:%2:%3-%4")
+                             .arg(book).arg(chapter).arg(vFrom).arg(vTo);
+    const QString tip = QStringLiteral("Разбор абзаца: ст. %1").arg(refLabel);
+    return QStringLiteral(
+        "<table style='width:100%;border-collapse:collapse;margin:10px 0 12px 0;'>"
+        "<tr>"
+        "<td style='width:30px;vertical-align:middle;padding:0;'>"
+        "<a href='%1' title='%2' style='display:block;text-decoration:none;color:#6a1b9a;"
+        "font-size:19px;font-weight:700;line-height:1.3;text-align:center;'>"
+        "&nbsp;&#123;&nbsp;<br/>&nbsp;&#182;&nbsp;<br/>&nbsp;&#125;&nbsp;</a>"
+        "</td>"
+        "<td style='vertical-align:top;border-left:3px solid #8e24aa;"
+        "padding:2px 0 2px 10px;background:rgba(142,36,170,0.04);'>"
+        "%3"
+        "</td></tr></table>")
+        .arg(href, tip, body);
+}
+
+/** Группирует стихи главы в абзацы и добавляет боковую ¶-скобку.
+ *  ranges — реальные границы абзацев (маркеры модуля или индекс Синодального
+ *  текста); если пусто, используется прежняя разбивка по 4 стиха. */
+static QString wrapSynodalParagraphs(const QString &html, int book, int chapter,
+                                     const QVector<QPair<int, int>> &ranges)
 {
     if (html.isEmpty())
         return html;
@@ -2019,48 +2123,58 @@ static QString wrapSynodalParagraphs(const QString &html, int book, int chapter)
     struct Piece { int verse; int start; };
     QVector<Piece> pieces;
     auto it = reVerse.globalMatch(html);
+    // Стих обёрнут в <div ... id='vN'>; резать надо по началу этого div,
+    // иначе в ячейку таблицы попадёт незакрытый div и остаток абзаца
+    // вывалится из скобки после первого стиха.
+    static const QRegularExpression reVerseDiv(
+        QStringLiteral("<div[^>]*\\bid=['\"]v(\\d+)['\"]"),
+        QRegularExpression::CaseInsensitiveOption);
+    QHash<int, int> divStart;
+    auto dit = reVerseDiv.globalMatch(html);
+    while (dit.hasNext()) {
+        const auto m = dit.next();
+        const int v = m.captured(1).toInt();
+        if (!divStart.contains(v))
+            divStart.insert(v, int(m.capturedStart()));
+    }
     while (it.hasNext()) {
         const auto m = it.next();
-        pieces.append({m.captured(2).toInt(), int(m.capturedStart())});
+        const int v = m.captured(2).toInt();
+        pieces.append({v, divStart.value(v, int(m.capturedStart()))});
     }
     if (pieces.size() < 2)
         return html;
 
-    // Размер группы: 3–5 стихов; в конце — остаток
-    const int groupSize = 4;
+    // Без реальных границ абзацев скобки не рисуем: старая разбивка по 4 стиха
+    // больше не используется.
+    const QVector<QPair<int, int>> &groups = ranges;
+    if (groups.isEmpty())
+        return html;
+
     QString out;
     int pos = 0;
-    for (int gi = 0; gi < pieces.size(); gi += groupSize) {
-        const int i0 = gi;
-        const int i1 = qMin(gi + groupSize, pieces.size()) - 1;
-        const int vFrom = pieces[i0].verse;
-        const int vTo = pieces[i1].verse;
-        const int blockStart = pieces[i0].start;
-        const int blockEnd = (i1 + 1 < pieces.size()) ? pieces[i1 + 1].start : html.size();
-
+    int lastPiece = -1;
+    for (const auto &range : groups) {
+        int i0 = -1;
+        int i1 = -1;
+        for (int i = lastPiece + 1; i < pieces.size(); ++i) {
+            if (pieces.at(i).verse < range.first)
+                continue;
+            if (pieces.at(i).verse > range.second)
+                break;
+            if (i0 < 0)
+                i0 = i;
+            i1 = i;
+        }
+        if (i0 < 0)
+            continue;
+        const int blockStart = pieces.at(i0).start;
+        const int blockEnd = (i1 + 1 < pieces.size()) ? pieces.at(i1 + 1).start : html.size();
         out += html.mid(pos, blockStart - pos);
-
-        const QString body = html.mid(blockStart, blockEnd - blockStart);
-        const QString href = QStringLiteral("para:%1:%2:%3-%4")
-                                 .arg(book).arg(chapter).arg(vFrom).arg(vTo);
-        out += QStringLiteral(
-            "<table style='width:100%%;border-collapse:collapse;margin:10px 0 12px 0;'>"
-            "<tr>"
-            "<td style='width:22px;vertical-align:top;padding:2px 4px 2px 0;'>"
-            "<a href='%1' title='Схема и смысл абзаца (ст. %2–%3)' "
-            "style='display:block;text-decoration:none;color:#6a1b9a;font-size:16px;"
-            "font-weight:700;line-height:1.15;text-align:center;'>"
-            "&#123;<br>&#182;<br>&#125;</a>"
-            "</td>"
-            "<td style='vertical-align:top;border-left:3px solid #8e24aa;"
-            "padding:2px 0 2px 10px;background:rgba(142,36,170,0.04);'>"
-            "%4"
-            "</td></tr></table>")
-                   .arg(href,
-                        QString::number(vFrom),
-                        QString::number(vTo),
-                        body);
+        out += paragraphBraceBlock(html.mid(blockStart, blockEnd - blockStart),
+                                   book, chapter, range.first, range.second);
         pos = blockEnd;
+        lastPiece = i1;
     }
     out += html.mid(pos);
     return out;
@@ -3620,6 +3734,13 @@ void BibleView::showParagraphAnalysis(int book, int chapter, int vFrom, int vTo)
     if (!m_module || vFrom <= 0 || vTo < vFrom)
         return;
 
+    // Готовая статья абзаца из установленного модуля синтаксиса
+    const QString fromModule = Module::lookupParagraphArticle(m_module, book, chapter, vFrom);
+    if (!fromModule.isEmpty()) {
+        showWordInfo(fromModule);
+        return;
+    }
+
     QString plain;
     QStringList verseLines;
     for (int v = vFrom; v <= vTo; ++v) {
@@ -3669,8 +3790,11 @@ void BibleView::showParagraphAnalysis(int book, int chapter, int vFrom, int vTo)
         "<div style='font-family:monospace,Consolas,monospace;line-height:1.45;"
         "background:#f3e5f5;border:1px solid #ce93d8;border-radius:6px;padding:10px 12px;"
         "color:#311b92;'>");
-    diagram += QString::fromUtf8("<div style='font-weight:700;margin-bottom:6px;'>Схема отрывка %1:%2–%3</div>")
-                   .arg(chapter).arg(vFrom).arg(vTo);
+    const QString spanLabel = (vFrom == vTo)
+        ? QStringLiteral("%1:%2").arg(chapter).arg(vFrom)
+        : QStringLiteral("%1:%2–%3").arg(chapter).arg(vFrom).arg(vTo);
+    diagram += QString::fromUtf8("<div style='font-weight:700;margin-bottom:6px;'>Схема абзаца %1</div>")
+                   .arg(spanLabel);
     for (int i = 0; i < sentences.size(); ++i) {
         QString s = sentences.at(i);
         if (s.size() > 140)
@@ -3696,12 +3820,12 @@ void BibleView::showParagraphAnalysis(int book, int chapter, int vFrom, int vTo)
     // Краткий «смысл» по шаблону
     QString sense = QString::fromUtf8(
         "<p style='line-height:1.5;'><b>Сжатый смысл (упрощённо):</b> "
-        "в стихах %1–%2 этой главы раскрывается мысль, связанная с темами: <i>%3</i>. "
-        "Отрывок читается как единый смысловой блок: сначала задаётся основа (%4), "
+        "в %1 этой главы раскрывается мысль, связанная с темами: <i>%2</i>. "
+        "Абзац читается как единый смысловой блок: сначала задаётся основа (%3), "
         "далее следует развитие и уточнение. Это черновой разбор по ключевым словам, "
         "без глубокого богословского толкования.</p>")
-                        .arg(vFrom)
-                        .arg(vTo)
+                        .arg(vFrom == vTo ? QStringLiteral("стихе %1").arg(vFrom)
+                                          : QStringLiteral("стихах %1–%2").arg(vFrom).arg(vTo))
                         .arg(keys.isEmpty() ? QString::fromUtf8("основным понятиям текста")
                                             : keys.mid(0, 5).join(QString::fromUtf8(", ")))
                         .arg(sentences.first().left(80).toHtmlEscaped()
@@ -3711,17 +3835,17 @@ void BibleView::showParagraphAnalysis(int book, int chapter, int vFrom, int vTo)
     QString html = QString::fromUtf8(
         "<div style='color:#1a120a;'>"
         "<div style='font-size:1.1em;font-weight:700;color:#6a1b9a;margin-bottom:8px;'>"
-        "¶ %1 %2:%3–%4</div>"
+        "¶ %1 %2:%3</div>"
         "<div style='margin-bottom:10px;padding:8px;background:#fff8e8;border-radius:6px;"
-        "border:1px solid #e0d0b0;font-size:0.95em;'>%5</div>"
-        "%6%7%8"
+        "border:1px solid #e0d0b0;font-size:0.95em;'>%4</div>"
+        "%5%6%7"
         "<p style='color:#6a5a40;font-size:0.85em;margin-top:12px;'>"
         "Режим «абзац»: локальный упрощённый разбор (схема + ключевые слова + краткий смысл).</p>"
         "</div>")
                        .arg(bookName.toHtmlEscaped())
                        .arg(chapter)
-                       .arg(vFrom)
-                       .arg(vTo)
+                       .arg(vFrom == vTo ? QString::number(vFrom)
+                                         : QStringLiteral("%1–%2").arg(vFrom).arg(vTo))
                        .arg(verseLines.join(QStringLiteral("<br>")),
                             diagram,
                             keyHtml,
@@ -3770,7 +3894,9 @@ void BibleView::loadChapter()
             html = stripGreekInterlinear(html);
         if (m_showParagraphs && m_module && m_module->isBibleText()
             && moduleLooksSynodal(m_module)) {
-            html = wrapSynodalParagraphs(html, m_currentBook, m_currentChapter);
+            html = wrapSynodalParagraphs(html, m_currentBook, m_currentChapter,
+                                         paragraphRangesFor(m_module, m_currentBook,
+                                                            m_currentChapter));
         }
     }
     // Ссылки MyBible B:книга глава:стих → кликабельный mbible:

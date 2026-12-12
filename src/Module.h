@@ -72,6 +72,8 @@ public:
     QVector<int> chapterNumbers(int book) const;
     /** Реально существующие номера стихов (без «дыр»). */
     QVector<int> verseNumbers(int book, int chapter) const;
+    /** Диапазоны абзацев главы по маркерам <pb/> в тексте модуля (пусто, если их нет). */
+    QVector<QPair<int, int>> paragraphRanges(int book, int chapter) const;
 
     QVector<SearchHit> search(const QString &query, int limit = 50) const;
 
@@ -93,6 +95,9 @@ public:
     static QString lookupFootnote(const QString &bookName, int chapter, int verse, const QString &marker,
                               const QString &preferredModuleName = QString());
     static QString lookupGloss(const QString &greekWord);
+    /** Статья абзаца из установленного модуля синтаксиса (по книге/главе/стиху
+     *  источника). Пусто, если модуль не установлен или статьи нет. */
+    static QString lookupParagraphArticle(const Module *source, int book, int chapter, int verse);
     static QVector<CrossRef> lookupCrossRefs(int book, int chapter, int verse);
     static QString bookAbbr(int bookId);
     static QString formatRef(int book, int chapter, int verseStart, int verseEnd = 0);
