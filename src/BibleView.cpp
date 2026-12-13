@@ -124,6 +124,7 @@ static void savePanelState(BibleView *view)
 }
 
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QCloseEvent>
 #include <QTextCursor>
 #include <QTextFragment>
@@ -2698,6 +2699,9 @@ BibleView::BibleView(QWidget *parent)
     m_textView->setOpenLinks(false);
     m_textView->setOpenExternalLinks(false);
     connect(m_textView, &QTextBrowser::anchorClicked, this, &BibleView::onAnchorClicked);
+    m_textView->installEventFilter(this);
+    if (m_textView->viewport())
+        m_textView->viewport()->installEventFilter(this);
     m_textView->setReadOnly(true);
     m_textView->setContextMenuPolicy(Qt::CustomContextMenu);
     // Плавная прокрутка
@@ -2980,7 +2984,35 @@ bool BibleView::eventFilter(QObject *obj, QEvent *event)
             }
         }
     }
+    // Клик по тексту / viewport — снять бледно-оранжевую заливку лупы
+    if (m_lupaActiveVerse > 0 && m_textView
+        && (obj == m_textView || obj == m_textView->viewport())
+        && event->type() == QEvent::MouseButtonPress) {
+        auto *me = static_cast<QMouseEvent *>(event);
+        // Координаты: у viewport pos локальный; у самого QTextBrowser — тоже
+        QPoint pos = me ? me->pos() : QPoint();
+        if (obj == m_textView && m_textView->viewport()) {
+            // если фильтр на браузере — переводим в viewport
+            pos = m_textView->viewport()->mapFrom(m_textView, pos);
+        }
+        const QString a = m_textView->anchorAt(pos);
+        // Не снимать при клике по лупе (verseact / vm / menu) — меню снова поставит заливку
+        const bool lupaIcon = a.startsWith(QLatin1String("verseact:"))
+            || a.startsWith(QLatin1String("vm:"))
+            || a.startsWith(QLatin1String("menu:"))
+            || a.contains(QLatin1String("verseact"));
+        if (!lupaIcon)
+            clearLupaMark();
+    }
     return QWidget::eventFilter(obj, event);
+}
+
+void BibleView::mousePressEvent(QMouseEvent *event)
+{
+    // Клик по шапке/панели окна (не по тексту) тоже снимает заливку
+    if (m_lupaActiveVerse > 0)
+        clearLupaMark();
+    QWidget::mousePressEvent(event);
 }
 
 void BibleView::keyPressEvent(QKeyEvent *event)
@@ -3302,6 +3334,134 @@ void BibleView::revealTextSnippet(const QString &snippet)
     }
 }
 
+
+void BibleView::markActiveVerseSoft(int verse)
+{
+    if (!m_textView || verse < 1)
+        return;
+
+    m_lupaActiveVerse = verse;
+
+    QTextDocument *doc = m_textView->document();
+    if (!doc)
+        return;
+
+    const QString anchorName = QStringLiteral("v%1").arg(verse);
+    const QString nextAnchor = QStringLiteral("v%1").arg(verse + 1);
+
+    int startPos = -1;
+    int endPos = -1;
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (!frag.isValid())
+                continue;
+            const QTextCharFormat fmt = frag.charFormat();
+            if (!fmt.isAnchor())
+                continue;
+            for (QString n : fmt.anchorNames()) {
+                if (n.startsWith(QLatin1Char('#')))
+                    n = n.mid(1);
+                if (n == anchorName && startPos < 0)
+                    startPos = frag.position();
+                if (n == nextAnchor && endPos < 0)
+                    endPos = frag.position();
+            }
+            const QString href = fmt.anchorHref();
+            if (!href.isEmpty() && href.contains(QStringLiteral("v://"))
+                && href.endsWith(QStringLiteral("/%1").arg(verse))) {
+                if (startPos < 0)
+                    startPos = frag.position();
+            }
+            if (!href.isEmpty() && href.contains(QStringLiteral("v://"))
+                && href.endsWith(QStringLiteral("/%1").arg(verse + 1))) {
+                if (endPos < 0)
+                    endPos = frag.position();
+            }
+        }
+    }
+    if (startPos < 0)
+        return;
+
+    // Конец стиха: до следующего якоря или до конца связанных блоков
+    if (endPos <= startPos) {
+        QTextCursor tmp(doc);
+        tmp.setPosition(startPos);
+        QTextBlock b = tmp.block();
+        endPos = b.position() + b.length() - 1;
+        b = b.next();
+        int guard = 0;
+        while (b.isValid() && guard++ < 12) {
+            bool hitNext = false;
+            for (auto it = b.begin(); !it.atEnd(); ++it) {
+                const QTextFragment frag = it.fragment();
+                if (!frag.isValid())
+                    continue;
+                const QTextCharFormat fmt = frag.charFormat();
+                if (!fmt.isAnchor())
+                    continue;
+                for (QString n : fmt.anchorNames()) {
+                    if (n.startsWith(QLatin1Char('#')))
+                        n = n.mid(1);
+                    if (n.startsWith(QLatin1Char('v')) && n != anchorName) {
+                        bool ok = false;
+                        const int vn = n.mid(1).toInt(&ok);
+                        if (ok && vn > verse)
+                            hitNext = true;
+                    }
+                }
+                const QString href = fmt.anchorHref();
+                if (!href.isEmpty() && href.contains(QStringLiteral("v://"))) {
+                    const QString tail = href.section(QLatin1Char('/'), -1);
+                    bool ok = false;
+                    const int vn = tail.toInt(&ok);
+                    if (ok && vn > verse)
+                        hitNext = true;
+                }
+            }
+            if (hitNext)
+                break;
+            endPos = b.position() + b.length() - 1;
+            b = b.next();
+        }
+    } else {
+        // не включать номер следующего стиха
+        endPos = qMax(startPos, endPos - 1);
+    }
+
+    // По одной FullWidthSelection на каждый блок — сплошная заливка без «дыр»
+    const QColor softBg(0xFF, 0xE8, 0xD0);
+    QList<QTextEdit::ExtraSelection> sels;
+    QTextCursor sc(doc);
+    sc.setPosition(startPos);
+    QTextBlock block = sc.block();
+    while (block.isValid() && block.position() <= endPos) {
+        QTextCursor bc(block);
+        bc.movePosition(QTextCursor::StartOfBlock);
+        bc.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        // для последнего блока ограничим, но FullWidth всё равно красит всю строку
+        QTextEdit::ExtraSelection sel;
+        sel.cursor = bc;
+        sel.format.setBackground(softBg);
+        sel.format.setProperty(QTextFormat::FullWidthSelection, true);
+        sels.append(sel);
+        if (block.contains(endPos))
+            break;
+        block = block.next();
+    }
+    if (sels.isEmpty())
+        return;
+    m_textView->setExtraSelections(sels);
+}
+
+void BibleView::clearLupaMark()
+{
+    if (m_lupaActiveVerse == 0 && !(m_textView && !m_textView->extraSelections().isEmpty()))
+        return;
+    m_lupaActiveVerse = 0;
+    if (m_textView)
+        m_textView->setExtraSelections({});
+}
 
 void BibleView::revealParallelVerse(int book, int chapter, int verse)
 {
@@ -4528,7 +4688,8 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
     if (!m_module || book <= 0 || chapter <= 0 || verse <= 0)
         return;
 
-    // Подсветка стиха в основном окне — чтобы видеть его рядом со Справкой
+    // Активный стих лупы: бледно-оранжевый фон на всё поле, без жёлтого
+    // и без «поднятия» (автопрокрутки) — глаз не дёргается.
     m_currentVerse = verse;
     if (m_verseCombo) {
         for (int i = 0; i < m_verseCombo->count(); ++i) {
@@ -4540,10 +4701,7 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
             }
         }
     }
-    revealParallelVerse(book, chapter, verse);
-    QTimer::singleShot(80, this, [this, book, chapter, verse]() {
-        revealParallelVerse(book, chapter, verse);
-    });
+    markActiveVerseSoft(verse);
 
     const QString bookName = m_module->bookNameById(book);
     QString plain = m_module->getVerseText(book, chapter, verse);
@@ -4553,8 +4711,7 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
 
     // Меню после отпускания клика по ссылке — иначе QTextBrowser сразу закрывает popup
     QTimer::singleShot(0, this, [this, book, chapter, verse, bookName, plain, globalPos]() {
-        // ещё раз после открытия меню (фокус/скролл могли сбить выделение)
-        revealParallelVerse(book, chapter, verse);
+        markActiveVerseSoft(verse);
         QMenu menu(this);
         // Тёмный стиль как у окна «Фильтр»
         menu.setWindowFlags(menu.windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
@@ -4593,14 +4750,9 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
         if (!chosen)
             return;
 
-        // Сохраняем подсветку после закрытия меню и при открытии Справки
-        revealParallelVerse(book, chapter, verse);
-        QTimer::singleShot(120, this, [this, book, chapter, verse]() {
-            revealParallelVerse(book, chapter, verse);
-        });
-        QTimer::singleShot(400, this, [this, book, chapter, verse]() {
-            revealParallelVerse(book, chapter, verse);
-        });
+        // После пункта меню — тот же мягкий фон, без жёлтого и без прыжка
+        markActiveVerseSoft(verse);
+        QTimer::singleShot(80, this, [this, verse]() { markActiveVerseSoft(verse); });
 
         if (chosen == actCompare) {
             QStringList roots;
@@ -4723,7 +4875,9 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
                     onAnchorClicked(url);
                 });
                 m_wordWindow->setOnClosed([this]() {
-                    if (m_textView)
+                    if (m_lupaActiveVerse > 0)
+                        markActiveVerseSoft(m_lupaActiveVerse);
+                    else if (m_textView)
                         m_textView->setExtraSelections({});
                 });
             }
@@ -4864,7 +5018,9 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
                     onAnchorClicked(url);
                 });
                 m_wordWindow->setOnClosed([this]() {
-                    if (m_textView)
+                    if (m_lupaActiveVerse > 0)
+                        markActiveVerseSoft(m_lupaActiveVerse);
+                    else if (m_textView)
                         m_textView->setExtraSelections({});
                 });
             }

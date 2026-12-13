@@ -64,6 +64,7 @@ public slots:
 protected:
     void keyPressEvent(QKeyEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
     bool eventFilter(QObject *obj, QEvent *event) override;
 
     void updateNavCompactMode();
@@ -89,6 +90,9 @@ private slots:
     void revealTextSnippet(const QString &snippet);
     void scrollToSearchMatch(const QString &query, int verse);
     void revealParallelVerse(int book, int chapter, int verse);
+    /** Фон активного стиха при лупе: бледно-оранжевый, без прыжка скролла. */
+    void markActiveVerseSoft(int verse);
+    void clearLupaMark();
     void onBookmarkClicked();
     void onRemoveBookmark();
     void onClearBookmarks();
@@ -129,6 +133,7 @@ private:
     bool m_showGreekText = true;
     bool m_showParagraphs = false;
     bool m_showLupa = false;
+    int m_lupaActiveVerse = 0; // стих с бледно-оранжевым фоном после лупы
     QString m_lastSearchQuery;
     int m_highlightVerse = 0;
     QString m_pendingSnippet;
