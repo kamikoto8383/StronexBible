@@ -340,7 +340,7 @@ void MainWindow::setupUi()
         box.setWindowTitle(QString::fromUtf8("О программе"));
         box.setIcon(QMessageBox::Information);
         box.setTextFormat(Qt::RichText);
-        box.setText(QString::fromUtf8("<b>StronexBible</b><br>Версия программы: <b>%1</b>").arg(ver.isEmpty() ? QStringLiteral("1.7.82") : ver));
+        box.setText(QString::fromUtf8("<b>StronexBible</b><br>Версия программы: <b>%1</b>").arg(ver.isEmpty() ? QStringLiteral("1.7.83") : ver));
         box.setInformativeText(QString::fromUtf8(
             "<p><b>Назначение</b><br>"
             "Программа для изучения Библии: переводы, подстрочники, номера Стронга, "
