@@ -2776,22 +2776,6 @@ BibleView::BibleView(QWidget *parent)
     sideLayout->addWidget(m_searchResults, 1);
     connect(m_searchResults, &QListWidget::itemClicked, this, &BibleView::onSearchResultClicked);
 
-    sideLayout->addWidget(new QLabel(QString::fromUtf8("Параллельные места:"), sideTools));
-    m_parallelList = new QListWidget(sideTools);
-    m_parallelList->setMaximumHeight(120);
-    sideLayout->addWidget(m_parallelList);
-    connect(m_parallelList, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
-        if (!item || !item->data(Qt::UserRole).isValid())
-            return;
-        const int b = item->data(Qt::UserRole).toInt();
-        const int c = item->data(Qt::UserRole + 1).toInt();
-        const int v = item->data(Qt::UserRole + 2).toInt();
-        m_lastSearchQuery.clear();
-        goTo(b, c, v);
-        QTimer::singleShot(80, this, [this, b, c, v]() { revealParallelVerse(b, c, v); });
-        QTimer::singleShot(250, this, [this, b, c, v]() { revealParallelVerse(b, c, v); });
-    });
-
     // --- Вкладка: История (первая) ---
     auto *histPage = new QWidget(m_sideTabs);
     auto *histLay = new QVBoxLayout(histPage);
@@ -2812,6 +2796,35 @@ BibleView::BibleView(QWidget *parent)
     histLay->addLayout(histBtnRow);
     connect(gotoHist, &QPushButton::clicked, this, &BibleView::onHistoryClicked);
     connect(clearHist, &QPushButton::clicked, this, &BibleView::onClearHistory);
+
+    // Параллельные места — под историей; клик открывает синодальный текст во всплывающем окне
+    histLay->addWidget(new QLabel(QString::fromUtf8("Параллельные места:"), histPage));
+    m_parallelList = new QListWidget(histPage);
+    m_parallelList->setMinimumHeight(90);
+    m_parallelList->setMaximumHeight(160);
+    histLay->addWidget(m_parallelList);
+    connect(m_parallelList, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        if (!item || !item->data(Qt::UserRole).isValid())
+            return;
+        const int b = item->data(Qt::UserRole).toInt();
+        const int c = item->data(Qt::UserRole + 1).toInt();
+        const int v1 = item->data(Qt::UserRole + 2).toInt();
+        int v2 = item->data(Qt::UserRole + 3).toInt();
+        if (v2 < v1)
+            v2 = v1;
+        // Основные окна не трогаем — только Справка с синодальным текстом
+        const QString bookName = (b >= 1 && b <= 66)
+            ? canonicalBookNameByNum(b)
+            : Module::bookAbbr(b);
+        const QString html = htmlSynodalOnly(bookName, c, v1, v2);
+        showWordInfo(html);
+    });
+    connect(m_parallelList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
+        if (!item)
+            return;
+        // тот же обработчик, что и single click
+        emit m_parallelList->itemClicked(item);
+    });
 
     m_sideTabs->addTab(histPage, QString::fromUtf8("История"));
     m_sideTabs->addTab(sideTools, QString::fromUtf8("Закладки"));
@@ -3000,7 +3013,9 @@ bool BibleView::eventFilter(QObject *obj, QEvent *event)
         const bool lupaIcon = a.startsWith(QLatin1String("verseact:"))
             || a.startsWith(QLatin1String("vm:"))
             || a.startsWith(QLatin1String("menu:"))
-            || a.contains(QLatin1String("verseact"));
+            || a.startsWith(QLatin1String("xref:"))
+            || a.contains(QLatin1String("verseact"))
+            || a.contains(QLatin1String("xref:"));
         if (!lupaIcon)
             clearLupaMark();
     }
@@ -4636,16 +4651,24 @@ void BibleView::showParallelsForVerse(int book, int chapter, int verse)
     m_parallelList->clear();
     m_currentVerse = verse;
 
-    const auto refs = Module::lookupCrossRefs(book, chapter, verse);
+    // Модульные id книг (MyBible и т.п.) → канон 1–66 для базы параллелей
+    int canon = book;
+    if (m_module) {
+        const int n = m_module->canonicalBookNumber(book);
+        if (n > 0)
+            canon = n;
+    }
+
+    const auto refs = Module::lookupCrossRefs(canon, chapter, verse);
     if (refs.isEmpty()) {
         m_parallelList->addItem(QString::fromUtf8("Для %1 параллели не найдены")
-                                    .arg(Module::formatRef(book, chapter, verse)));
+                                    .arg(Module::formatRef(canon, chapter, verse)));
         return;
     }
 
     auto *header = new QListWidgetItem(
         QString::fromUtf8("Параллели для %1 (%2)")
-            .arg(Module::formatRef(book, chapter, verse))
+            .arg(Module::formatRef(canon, chapter, verse))
             .arg(refs.size()),
         m_parallelList);
     header->setFlags(Qt::ItemIsEnabled);
@@ -4676,7 +4699,10 @@ void BibleView::showParallelsForVerse(int book, int chapter, int verse)
         item->setData(Qt::UserRole, cr.refBook);
         item->setData(Qt::UserRole + 1, cr.refChapter);
         item->setData(Qt::UserRole + 2, cr.refVerseStart);
-        item->setToolTip(QString::fromUtf8("Перейти к %1").arg(cr.display));
+        item->setData(Qt::UserRole + 3,
+                      cr.refVerseEnd > cr.refVerseStart ? cr.refVerseEnd : cr.refVerseStart);
+        item->setToolTip(QString::fromUtf8("Открыть %1 в синодальном переводе (окно справки)")
+                             .arg(cr.display));
         ++shown;
     }
 }
@@ -5498,8 +5524,42 @@ void BibleView::onAnchorClicked(const QUrl &url)
         return;
     }
 
+    // Значок ‖ у стиха → список параллельных мест справа (вкладка «История»)
+    if (url.scheme() == QLatin1String("xref")
+        || url.toString().startsWith(QLatin1String("xref:"), Qt::CaseInsensitive)) {
+        QString s = url.toString();
+        QString payload;
+        if (url.scheme().toLower() == QLatin1String("xref")) {
+            payload = url.path();
+            if (payload.startsWith(QLatin1Char('/')))
+                payload = payload.mid(1);
+            if (payload.isEmpty())
+                payload = url.host() + (url.path().isEmpty() ? QString() : url.path());
+            if (payload.isEmpty())
+                payload = s.mid(QStringLiteral("xref:").size());
+        } else {
+            payload = s.mid(QStringLiteral("xref:").size());
+        }
+        const QStringList parts = payload.split(QLatin1Char(':'));
+        if (parts.size() >= 3) {
+            int book = parts[0].toInt();
+            int chapter = parts[1].toInt();
+            int verse = parts[2].toInt();
+            if (book <= 0)
+                book = m_currentBook;
+            if (chapter <= 0)
+                chapter = m_currentChapter;
+            showParallelsForVerse(book, chapter, verse);
+            if (m_sideTabs)
+                m_sideTabs->setCurrentIndex(0); // «История» — там список параллелей
+            if (m_parallelList)
+                m_parallelList->setFocus();
+        }
+        return;
+    }
+
     if (url.scheme() == QStringLiteral("v")) {
-        // Клик по номеру стиха: параллели + Стронг
+        // Клик по номеру стиха: параллели
         QString path = url.path();
         if (path.startsWith('/')) path = path.mid(1);
         // host may hold book if URL is v://book/chapter/verse

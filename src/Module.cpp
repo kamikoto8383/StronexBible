@@ -1691,6 +1691,31 @@ static QString sanitizeDictionaryHtml(QString html)
     return html.trimmed();
 }
 
+int Module::canonicalBookNumber(int bookId) const
+{
+    if (bookId >= 1 && bookId <= 66) {
+        // уже похоже на канон — уточним по имени, если книга есть в модуле
+        for (const auto &b : m_books) {
+            if (b.id == bookId) {
+                const QString key = canonicalBookKey(b.shortName, b.fullName);
+                const int n = canonicalOrderFromKey(key);
+                return n > 0 ? n : bookId;
+            }
+        }
+        return bookId;
+    }
+    for (const auto &b : m_books) {
+        if (b.id != bookId)
+            continue;
+        const QString key = canonicalBookKey(b.shortName, b.fullName);
+        const int n = canonicalOrderFromKey(key);
+        if (n > 0)
+            return n;
+        break;
+    }
+    return 0;
+}
+
 QString Module::getChapterText(int book, int chapter, const QString &highlightQuery, int limit, bool enableVerseMenu) const
 {
     if (!openDatabase())
@@ -1750,7 +1775,9 @@ QString Module::getChapterText(int book, int chapter, const QString &highlightQu
         return out;
     }
 
-    QString result;
+        const int canonBook = [&]() { int n = canonicalBookNumber(book); return n > 0 ? n : book; }();
+
+QString result;
     const bool isCommentary = m_type.toLower().contains(QLatin1String("comment"))
         || m_type.toLower().contains(QString::fromUtf8("коммент"))
         || m_type.toLower().contains(QLatin1String("dict"))
@@ -1948,9 +1975,9 @@ QString Module::getChapterText(int book, int chapter, const QString &highlightQu
                 QString numberHtml = QString(
                     "<a name='v%1'></a>"
                     "<a href='v://%2/%3/%1' style='color:#8a5a2b; text-decoration:none;' "
-                    "title='Параллельные места'>"
+                    "title='К стиху'>"
                     "<sup style='font-weight:700; font-size:0.75em;'>%1</sup></a>")
-                    .arg(v).arg(book).arg(chapter);
+                    .arg(v).arg(canonBook).arg(chapter);
                 if (showVerseMenu) {
                     numberHtml += QString(
                         "<a href='verseact:%2:%3:%1' style='color:#d4891a;text-decoration:none;"
@@ -1958,6 +1985,12 @@ QString Module::getChapterText(int book, int chapter, const QString &highlightQu
                         "title='Действия со стихом'><img src='lupa://icon' width='16' height='16' style='vertical-align:middle;margin:0 3px 0 2px;border:0' alt=''/></a>&nbsp;")
                         .arg(v).arg(book).arg(chapter);
                 }
+                // Значок параллельных мест (всегда в библейском тексте)
+                numberHtml += QString(
+                    "<a href='xref:%2:%3:%1' style='color:#4a6a8a;text-decoration:none;"
+                    "font-size:0.95em;margin-left:3px;vertical-align:middle;font-weight:700;' "
+                    "title='Параллельные места'>‖</a>&nbsp;")
+                    .arg(v).arg(canonBook).arg(chapter);
                 result += QString(
                     "<div style='margin:6px 0 8px 0; padding-bottom:6px; "
                     "border-bottom:1px solid #e8dcc8;' id='v%1'>"
@@ -1984,17 +2017,23 @@ QString Module::getChapterText(int book, int chapter, const QString &highlightQu
                   "title='Действия со стихом'><img src='lupa://icon' width='16' height='16' style='vertical-align:middle;margin:0 3px 0 2px;border:0' alt=''/></a>&nbsp;")
                   .arg(v).arg(book).arg(chapter)
             : QString();
+        // ‖ — параллельные места (всегда у библейских стихов)
+        const QString xrefIcon = QString(
+            "<a href='xref:%2:%3:%1' style='color:#4a6a8a;text-decoration:none;"
+            "font-size:0.95em;margin-left:3px;vertical-align:middle;font-weight:700;' "
+            "title='Параллельные места'>‖</a>&nbsp;")
+            .arg(v).arg(canonBook).arg(chapter);
         if (isCommentary) {
             numberHtml = QStringLiteral("<a name='v%1'></a>").arg(v);
         } else if (textHasNum) {
-            numberHtml = QStringLiteral("<a name='v%1'></a>").arg(v) + menuIcon;
+            numberHtml = QStringLiteral("<a name='v%1'></a>").arg(v) + menuIcon + xrefIcon;
         } else {
             numberHtml = QString(
                 "<a name='v%1'></a>"
                 "<a href='v://%2/%3/%1' style='color:#8a5a2b; text-decoration:none;' "
-                "title='Параллельные места'>"
+                "title='К стиху'>"
                 "<sup style='font-weight:700; font-size:0.75em;'>%1</sup></a>")
-                .arg(v).arg(book).arg(chapter) + menuIcon;
+                .arg(v).arg(canonBook).arg(chapter) + menuIcon + xrefIcon;
         }
 
         result += QString(
@@ -2222,7 +2261,8 @@ QVector<CrossRef> Module::lookupCrossRefs(int book, int chapter, int verse)
         candidates << QStringLiteral("/usr/share/bibleapp/crossrefs.sqlite");
         candidates << QCoreApplication::applicationDirPath() + QStringLiteral("/../share/bibleapp/crossrefs.sqlite");
         candidates << QCoreApplication::applicationDirPath() + QStringLiteral("/crossrefs.sqlite");
-        candidates << QStringLiteral("/home/workdir/artifacts/bibleapp/resources/crossrefs.sqlite");
+        candidates << QDir::homePath() + QStringLiteral("/.local/share/StronexBible/crossrefs.sqlite");
+        candidates << QStringLiteral("/home/workdir/artifacts/sb_src/resources/crossrefs.sqlite");
         for (const QString &p : candidates) {
             if (QFile::exists(p)) {
                 db.setDatabaseName(p);
@@ -2239,7 +2279,7 @@ QVector<CrossRef> Module::lookupCrossRefs(int book, int chapter, int verse)
     q.prepare(QStringLiteral(
         "SELECT ref_book, ref_chapter, ref_verse_start, ref_verse_end, note "
         "FROM crossrefs WHERE book=? AND chapter=? AND verse=? "
-        "ORDER BY ref_book, ref_chapter, ref_verse_start"));
+        "ORDER BY rank DESC, ref_book, ref_chapter, ref_verse_start"));
     q.addBindValue(book);
     q.addBindValue(chapter);
     q.addBindValue(verse);

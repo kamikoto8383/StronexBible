@@ -104,6 +104,8 @@ public:
     QString bookNameById(int id) const;
     QString bookShortNameById(int id) const;
     int findBookIdMatching(const Module *other, int otherBookId) const;
+    /** Номер книги в каноне 1–66 (0 если не сопоставлено). */
+    int canonicalBookNumber(int bookId) const;
 
 private:
     bool load();
