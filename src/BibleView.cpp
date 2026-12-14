@@ -4253,7 +4253,7 @@ void BibleView::showParagraphAnalysis(int book, int chapter, int vFrom, int vTo)
         return;
 
     // Готовая статья абзаца из установленного модуля синтаксиса
-    const QString fromModule = Module::lookupParagraphArticle(m_module, book, chapter, vFrom);
+    const QString fromModule = Module::lookupParagraphArticle(m_module, book, chapter, vFrom, vTo);
     if (!fromModule.isEmpty()) {
         showWordInfo(fromModule);
         return;

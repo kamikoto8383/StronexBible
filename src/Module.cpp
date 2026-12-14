@@ -3781,13 +3781,21 @@ QString Module::lookupInDictionaries(const QString &topicIn)
 
 QString Module::lookupParagraphArticle(const Module *source, int book, int chapter, int verse)
 {
+    return lookupParagraphArticle(source, book, chapter, verse, verse);
+}
+
+QString Module::lookupParagraphArticle(const Module *source, int book, int chapter,
+                                       int verse, int verseTo)
+{
     if (!source || book <= 0 || chapter <= 0 || verse <= 0)
         return {};
+    if (verseTo < verse)
+        verseTo = verse;
 
     static QHash<QString, QString> s_cache;
-    const QString cacheKey = QStringLiteral("%1|%2|%3|%4")
+    const QString cacheKey = QStringLiteral("%1|%2|%3|%4|%5")
                                  .arg(source->name())
-                                 .arg(book).arg(chapter).arg(verse);
+                                 .arg(book).arg(chapter).arg(verse).arg(verseTo);
     if (s_cache.contains(cacheKey))
         return s_cache.value(cacheKey);
 
@@ -3812,19 +3820,29 @@ QString Module::lookupParagraphArticle(const Module *source, int book, int chapt
             if (b <= 0)
                 continue;
 
-            // Статья ровно на первом стихе абзаца; иначе ближайшая не позже него
-            QString text = mod.getVerseText(b, chapter, verse);
-            if (text.trimmed().isEmpty()) {
+            // Все статьи диапазона по порядку (в поэзии каждый стих — отдельная)
+            QStringList parts;
+            for (int v = verse; v <= verseTo; ++v) {
+                const QString text = mod.getVerseText(b, chapter, v);
+                if (!text.trimmed().isEmpty())
+                    parts << text;
+            }
+            // Диапазон попал в «дыру» — берём ближайший предыдущий стих
+            if (parts.isEmpty()) {
                 int prev = -1;
                 for (int v : mod.verseNumbers(b, chapter)) {
                     if (v <= verse && v > prev)
                         prev = v;
                 }
-                if (prev > 0)
-                    text = mod.getVerseText(b, chapter, prev);
+                if (prev > 0) {
+                    const QString text = mod.getVerseText(b, chapter, prev);
+                    if (!text.trimmed().isEmpty())
+                        parts << text;
+                }
             }
-            if (!text.trimmed().isEmpty()) {
-                result = text;
+            if (!parts.isEmpty()) {
+                result = parts.join(QStringLiteral(
+                    "<div style='margin:16px 0;border-top:2px solid #c4b090;'></div>"));
                 break;
             }
         }

@@ -96,8 +96,11 @@ public:
                               const QString &preferredModuleName = QString());
     static QString lookupGloss(const QString &greekWord);
     /** Статья абзаца из установленного модуля синтаксиса (по книге/главе/стиху
-     *  источника). Пусто, если модуль не установлен или статьи нет. */
+     *  источника). Для диапазона стихов статьи объединяются по порядку.
+     *  Пусто, если модуль не установлен или статей нет. */
     static QString lookupParagraphArticle(const Module *source, int book, int chapter, int verse);
+    static QString lookupParagraphArticle(const Module *source, int book, int chapter,
+                                          int verse, int verseTo);
     static QVector<CrossRef> lookupCrossRefs(int book, int chapter, int verse);
     static QString bookAbbr(int bookId);
     static QString formatRef(int book, int chapter, int verseStart, int verseEnd = 0);
