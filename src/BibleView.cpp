@@ -2793,20 +2793,6 @@ BibleView::BibleView(QWidget *parent)
     connect(delBm, &QPushButton::clicked, this, &BibleView::onRemoveBookmark);
     connect(clearBm, &QPushButton::clicked, this, &BibleView::onClearBookmarks);
 
-    {
-        auto *srRow = new QHBoxLayout;
-        srRow->addWidget(new QLabel(QString::fromUtf8("Результаты поиска:"), sideTools));
-        srRow->addStretch();
-        auto *clearSearchBtn = new QPushButton(QString::fromUtf8("Очистить"), sideTools);
-        clearSearchBtn->setToolTip(QString::fromUtf8("Очистить результаты поиска и подсветку"));
-        srRow->addWidget(clearSearchBtn);
-        sideLayout->addLayout(srRow);
-        connect(clearSearchBtn, &QPushButton::clicked, this, &BibleView::onClearSearchResults);
-    }
-    m_searchResults = new QListWidget(sideTools);
-    sideLayout->addWidget(m_searchResults, 1);
-    connect(m_searchResults, &QListWidget::itemClicked, this, &BibleView::onSearchResultClicked);
-
     // --- Вкладка: История (первая) ---
     auto *histPage = new QWidget(m_sideTabs);
     auto *histLay = new QVBoxLayout(histPage);
@@ -2828,7 +2814,23 @@ BibleView::BibleView(QWidget *parent)
     connect(gotoHist, &QPushButton::clicked, this, &BibleView::onHistoryClicked);
     connect(clearHist, &QPushButton::clicked, this, &BibleView::onClearHistory);
 
-    // Параллельные места — под историей; клик открывает синодальный текст во всплывающем окне
+    // Результаты поиска — под историей, над параллельными местами
+    histLay->addWidget(new QLabel(QString::fromUtf8("Результаты поиска:"), histPage));
+    m_searchResults = new QListWidget(histPage);
+    m_searchResults->setMinimumHeight(80);
+    histLay->addWidget(m_searchResults, 1);
+    connect(m_searchResults, &QListWidget::itemClicked, this, &BibleView::onSearchResultClicked);
+    {
+        auto *srBtnRow = new QHBoxLayout;
+        srBtnRow->addStretch();
+        auto *clearSearchBtn = new QPushButton(QString::fromUtf8("Очистить"), histPage);
+        clearSearchBtn->setToolTip(QString::fromUtf8("Очистить результаты поиска и подсветку"));
+        srBtnRow->addWidget(clearSearchBtn);
+        histLay->addLayout(srBtnRow);
+        connect(clearSearchBtn, &QPushButton::clicked, this, &BibleView::onClearSearchResults);
+    }
+
+    // Параллельные места — под поиском; клик открывает синодальный текст во всплывающем окне
     histLay->addWidget(new QLabel(QString::fromUtf8("Параллельные места:"), histPage));
     m_parallelList = new QListWidget(histPage);
     m_parallelList->setMinimumHeight(90);
@@ -4652,6 +4654,8 @@ void BibleView::onSearch()
     m_highlightVerse = first.verse;
     goTo(first.book, first.chapter, first.verse);
     m_searchResults->setCurrentRow(1); // строка после заголовка
+    if (m_sideTabs)
+        m_sideTabs->setCurrentIndex(0); // «История» — там результаты поиска
 
     const QString qFind = m_lastSearchQuery;
     const int verse = first.verse;
