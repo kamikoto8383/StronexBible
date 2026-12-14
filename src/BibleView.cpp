@@ -4113,13 +4113,21 @@ void BibleView::setModule(Module *module)
 
     loadBookmarks();
 
-    // Первая реальная книга, не заголовок
+    // Только заполняем комбо; на первую книгу НЕ переходим через onBookChanged —
+    // иначе verseChanged синхронизирует соседние окна на Бытие.
+    // Навигацию делают goTo() / выбор пользователя.
     int first = 0;
     while (first < m_bookCombo->count() && m_bookCombo->itemData(first).toInt() <= 0)
         ++first;
     if (first < m_bookCombo->count()) {
+        m_bookCombo->blockSignals(true);
         m_bookCombo->setCurrentIndex(first);
-        onBookChanged(first);
+        m_bookCombo->blockSignals(false);
+        m_currentBook = m_bookCombo->itemData(first).toInt();
+        fillChapterCombo(m_currentBook, 1);
+        m_currentChapter = m_chapterCombo->currentData().toInt();
+        m_currentVerse = 1;
+        loadChapter(); // m_blockSettingsSave == true → без sync соседей
     }
     m_blockSettingsSave = prevBlock;
 }
@@ -4518,7 +4526,10 @@ void BibleView::loadChapter()
         m_textView->moveCursor(QTextCursor::Start);
     }
     showParallelForCurrent();
-    emit verseChanged(m_currentBook, m_currentChapter, m_currentVerse);
+    // При setModule/goTo (m_blockSettingsSave) не синхронизируем соседей —
+    // иначе «первая книга» утащит все окна на Бытие при «+».
+    if (!m_blockSettingsSave)
+        emit verseChanged(m_currentBook, m_currentChapter, m_currentVerse);
 }
 
 

@@ -568,11 +568,15 @@ void MainWindow::addPanel()
 
     BibleView *dst = (newIdx >= 0 && newIdx < m_views.size()) ? m_views[newIdx] : nullptr;
     if (src && dst) {
+        // Не даём setModule/goTo синхронизировать уже открытые окна
+        const bool wasSyncing = m_syncingViews;
+        m_syncingViews = true;
         if (src->module()) {
             dst->setModule(src->module());
             dst->goTo(src->currentBook(), src->currentChapter(),
                       src->currentVerse() > 0 ? src->currentVerse() : 1);
         }
+        m_syncingViews = wasSyncing;
         setActivePanel(dst);
     }
     if (m_statusLabel)
