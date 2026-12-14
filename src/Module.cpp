@@ -1716,7 +1716,7 @@ int Module::canonicalBookNumber(int bookId) const
     return 0;
 }
 
-QString Module::getChapterText(int book, int chapter, const QString &highlightQuery, int limit, bool enableVerseMenu) const
+QString Module::getChapterText(int book, int chapter, const QString &highlightQuery, int limit, bool enableVerseMenu, bool enableXrefIcons) const
 {
     if (!openDatabase())
         return {};
@@ -1985,12 +1985,13 @@ QString result;
                         "title='Действия со стихом'><img src='lupa://icon' width='16' height='16' style='vertical-align:middle;margin:0 3px 0 2px;border:0' alt=''/></a>&nbsp;")
                         .arg(v).arg(book).arg(chapter);
                 }
-                // Значок параллельных мест (всегда в библейском тексте)
-                numberHtml += QString(
-                    "<a href='xref:%2:%3:%1' style='color:#4a6a8a;text-decoration:none;"
-                    "font-size:0.95em;margin-left:3px;vertical-align:middle;font-weight:700;' "
-                    "title='Параллельные места'>‖</a>&nbsp;")
-                    .arg(v).arg(canonBook).arg(chapter);
+                if (enableXrefIcons) {
+                    numberHtml += QString(
+                        "<a href='xref:%2:%3:%1' style='color:#4a6a8a;text-decoration:none;"
+                        "font-size:0.95em;margin-left:3px;vertical-align:middle;font-weight:700;' "
+                        "title='Параллельные места'>⇅</a>&nbsp;")
+                        .arg(v).arg(canonBook).arg(chapter);
+                }
                 result += QString(
                     "<div style='margin:6px 0 8px 0; padding-bottom:6px; "
                     "border-bottom:1px solid #e8dcc8;' id='v%1'>"
@@ -2017,12 +2018,14 @@ QString result;
                   "title='Действия со стихом'><img src='lupa://icon' width='16' height='16' style='vertical-align:middle;margin:0 3px 0 2px;border:0' alt=''/></a>&nbsp;")
                   .arg(v).arg(book).arg(chapter)
             : QString();
-        // ‖ — параллельные места (всегда у библейских стихов)
-        const QString xrefIcon = QString(
-            "<a href='xref:%2:%3:%1' style='color:#4a6a8a;text-decoration:none;"
-            "font-size:0.95em;margin-left:3px;vertical-align:middle;font-weight:700;' "
-            "title='Параллельные места'>‖</a>&nbsp;")
-            .arg(v).arg(canonBook).arg(chapter);
+        // ⇅ — параллельные места (если включены кнопкой)
+        const QString xrefIcon = enableXrefIcons
+            ? QString(
+                  "<a href='xref:%2:%3:%1' style='color:#4a6a8a;text-decoration:none;"
+                  "font-size:0.95em;margin-left:3px;vertical-align:middle;font-weight:700;' "
+                  "title='Параллельные места'>⇅</a>&nbsp;")
+                  .arg(v).arg(canonBook).arg(chapter)
+            : QString();
         if (isCommentary) {
             numberHtml = QStringLiteral("<a name='v%1'></a>").arg(v);
         } else if (textHasNum) {

@@ -104,6 +104,7 @@ private slots:
     void onToggleGreekText(bool on);
     void onToggleParagraphs(bool on);
     void onToggleLupa(bool on);
+    void onToggleXrefIcons(bool on);
     void showParagraphAnalysis(int book, int chapter, int vFrom, int vTo);
 
 private:
@@ -133,6 +134,7 @@ private:
     bool m_showGreekText = true;
     bool m_showParagraphs = false;
     bool m_showLupa = false;
+    bool m_showXrefIcons = true;
     int m_lupaActiveVerse = 0; // стих с бледно-оранжевым фоном после лупы
     QString m_lastSearchQuery;
     int m_highlightVerse = 0;
@@ -163,6 +165,7 @@ private:
     QPushButton *m_greekBtn = nullptr;
     QPushButton *m_paraBtn = nullptr;
     QPushButton *m_lupaBtn = nullptr;
+    QPushButton *m_xrefBtn = nullptr;
     QLineEdit *m_searchEdit = nullptr;
     QListWidget *m_searchResults = nullptr;
     QListWidget *m_parallelList = nullptr;

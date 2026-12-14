@@ -2474,6 +2474,28 @@ BibleView::BibleView(QWidget *parent)
     searchLayout->addWidget(m_lupaBtn);
     connect(m_lupaBtn, &QPushButton::toggled, this, &BibleView::onToggleLupa);
 
+    searchLayout->addSpacing(3);
+    m_xrefBtn = new QPushButton(QString::fromUtf8("⇅"), this);
+    m_xrefBtn->setCheckable(true);
+    m_xrefBtn->setChecked(true);
+    m_xrefBtn->setFixedSize(28, 28);
+    m_xrefBtn->setMaximumWidth(28);
+    m_xrefBtn->setToolTip(QString::fromUtf8(
+        "Значки ⇅ у стихов: показать / скрыть параллельные места"));
+    m_xrefBtn->setStyleSheet(QStringLiteral(
+        "QPushButton {"
+        "  font-weight:800; font-size:14px; border-radius:5px;"
+        "  border:1px solid #5a7a9a; background:#3a4a5a; color:#b0d0f0;"
+        "}"
+        "QPushButton:checked {"
+        "  background:#1565c0; color:#ffffff; border:1px solid #64b5f6;"
+        "}"
+        "QPushButton:hover { background:#4a5a6a; color:#e3f2fd; }"
+        "QPushButton:checked:hover { background:#1976d2; color:#ffffff; }"
+        "}"));
+    searchLayout->addWidget(m_xrefBtn);
+    connect(m_xrefBtn, &QPushButton::toggled, this, &BibleView::onToggleXrefIcons);
+
     searchLayout->addSpacing(10);
     m_searchEdit = new QLineEdit(this);
     m_searchEdit->setPlaceholderText(QString());
@@ -2690,6 +2712,13 @@ BibleView::BibleView(QWidget *parent)
             m_lupaBtn->blockSignals(true);
             m_lupaBtn->setChecked(lupa);
             m_lupaBtn->blockSignals(false);
+        }
+        const bool xref = appSettings().value(QStringLiteral("ui/showXrefIcons"), true).toBool();
+        m_showXrefIcons = xref;
+        if (m_xrefBtn) {
+            m_xrefBtn->blockSignals(true);
+            m_xrefBtn->setChecked(xref);
+            m_xrefBtn->blockSignals(false);
         }
     }
 
@@ -4247,6 +4276,19 @@ void BibleView::onToggleLupa(bool on)
     loadChapter();
 }
 
+void BibleView::onToggleXrefIcons(bool on)
+{
+    m_showXrefIcons = on;
+    if (m_xrefBtn && m_xrefBtn->isChecked() != on) {
+        m_xrefBtn->blockSignals(true);
+        m_xrefBtn->setChecked(on);
+        m_xrefBtn->blockSignals(false);
+    }
+    appSettings().setValue(QStringLiteral("ui/showXrefIcons"), on);
+    appSettings().sync();
+    loadChapter();
+}
+
 void BibleView::showParagraphAnalysis(int book, int chapter, int vFrom, int vTo)
 {
     if (!m_module || vFrom <= 0 || vTo < vFrom)
@@ -4395,7 +4437,7 @@ void BibleView::loadChapter()
                               || type.contains(QLatin1String("concord"));
     int limit = isDictionary ? 100 : -1;
 
-    QString html = m_module->getChapterText(m_currentBook, m_currentChapter, m_lastSearchQuery, limit, m_showLupa);
+    QString html = m_module->getChapterText(m_currentBook, m_currentChapter, m_lastSearchQuery, limit, m_showLupa, m_showXrefIcons);
     // S# Стронг; Σ греческий в подстрочнике
     if (!isDictionary && !html.isEmpty()) {
         html = linkifyBibleRefs(html);
