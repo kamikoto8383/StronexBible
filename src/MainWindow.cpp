@@ -138,6 +138,9 @@ void MainWindow::wireView(BibleView *view)
     connect(view, &BibleView::requestAddPanel, this, [this]() {
         addPanel();
     });
+    connect(view, &BibleView::requestActivatePanel, this, [this, view]() {
+        setActivePanel(view);
+    });
     connect(view, &BibleView::requestOpenReference, this, [this, view](const QString &bookName, int chapter, int verse) {
         // Предпочитаем синодальный перевод
         Module *syn = nullptr;

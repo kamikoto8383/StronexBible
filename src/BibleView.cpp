@@ -1327,6 +1327,10 @@ public:
 
         m_fontMinus = new QPushButton(QStringLiteral("A-"), central);
         m_fontPlus = new QPushButton(QStringLiteral("A+"), central);
+        {
+            const int saved = appSettings().value(QStringLiteral("ui/wordInfoFontPt"), 14).toInt();
+            m_fontPt = qBound(10, saved, 28);
+        }
         m_fontLabel = new QLabel(QString::number(m_fontPt), central);
         m_fontLabel->setStyleSheet(QStringLiteral(
             "color:#1a120a; font-weight:700; min-width:28px; font-size:13px;"));
@@ -1392,12 +1396,27 @@ public:
     QString documentCss() const
     {
         return QStringLiteral(
-            "body { background-color:#f7f0e0; color:#1a120a; "
-            "font-family:'Noto Serif','DejaVu Serif',serif; font-size:%1px; "
-            "line-height:1.55; margin:0; padding:8px 12px 16px 12px; }"
-            "a { color:#6b3a1a; text-decoration:underline; }"
+            "body { background-color:#f6f1e6; color:#1c140c; "
+            "font-family:'Noto Serif','Liberation Serif','DejaVu Serif',serif; "
+            "font-size:%1px; line-height:1.62; margin:0; padding:10px 14px 20px 14px; }"
+            "a { color:#6b3a1a; text-decoration:underline; text-underline-offset:2px; }"
             "a:hover { color:#8a4a20; }"
             ".hint { color:#5a4a3a; font-size:0.95em; }"
+            ".page-title { font-family:'Noto Serif','Liberation Serif',serif; "
+            "font-size:1.18em; font-weight:700; color:#3a2410; margin:0 0 0.35em 0; "
+            "letter-spacing:0.01em; line-height:1.3; }"
+            ".meta { color:#6a5a42; font-size:0.86em; margin:0 0 0.9em 0; }"
+            ".article-card { margin:0 0 1.25em 0; padding:0.85em 1em 1em 1.05em; "
+            "background:#fffdf8; border:1px solid #e0d2b8; border-left:4px solid #a67c3d; "
+            "border-radius:0 8px 8px 0; }"
+            ".article-title { font-family:'Noto Serif','Liberation Serif',serif; "
+            "font-size:1.08em; font-weight:700; color:#4a2c0a; margin:0 0 0.5em 0; "
+            "padding:0 0 0.4em 0; border-bottom:1px solid #eadcbe; line-height:1.35; "
+            "letter-spacing:0.01em; }"
+            ".article-body { color:#1c140c; line-height:1.65; }"
+            ".article-body p { margin:0.45em 0; }"
+            "b, strong { color:#2a1a0c; }"
+            "i, em { color:#3a2a1a; }"
         ).arg(m_fontPt);
     }
 
@@ -1709,6 +1728,8 @@ public:
         m_fontPt = qBound(10, pt, 28);
         if (m_fontLabel)
             m_fontLabel->setText(QString::number(m_fontPt));
+        appSettings().setValue(QStringLiteral("ui/wordInfoFontPt"), m_fontPt);
+        appSettings().sync();
         applyPage();
     }
 
@@ -1793,19 +1814,22 @@ public:
                 continue;
             ++found;
             body += QStringLiteral(
-                "<div style='margin:0 0 1em 0; padding:0.6em 0.75em; "
-                "background:#fff8e8; border:1px solid #e0d0b0; border-radius:6px;'>"
-                "<div style='font-weight:700; color:#5a3a14; margin-bottom:0.35em;'>%1</div>"
-                "<div style='color:#1a120a; line-height:1.45'>%2</div></div>")
+                "<article class='article-card'>"
+                "<header class='article-title'>%1</header>"
+                "<div class='article-body'>%2</div>"
+                "</article>")
                         .arg(sec.first.toHtmlEscaped(), sec.second);
         }
+        // Заголовок страницы из headerHtml — слегка приводим к единому стилю
         QString html = m_commentHeader;
+        html.replace(QStringLiteral("font-weight:700; font-size:1.05em"),
+                     QStringLiteral("class='page-title' style='font-weight:700'"));
         if (found == 0) {
             html += QString::fromUtf8(
-                "<p style='color:#666'>Нет текста по выбранным в фильтре модулям.<br/>"
+                "<p class='hint'>Нет текста по выбранным в фильтре модулям.<br/>"
                 "Откройте «Фильтр» и отметьте нужные модули.</p>");
         } else {
-            html += QString::fromUtf8("<p style='color:#6a5a40;font-size:12px'>Показано: %1</p>").arg(found);
+            html += QString::fromUtf8("<p class='meta'>Показано статей: %1</p>").arg(found);
             html += body;
         }
         m_currentHtml = html;
@@ -3030,27 +3054,28 @@ bool BibleView::eventFilter(QObject *obj, QEvent *event)
             }
         }
     }
-    // Клик по тексту / viewport — снять бледно-оранжевую заливку лупы
-    if (m_lupaActiveVerse > 0 && m_textView
+    // Клик по тексту / viewport — снять заливку лупы и поисковую подсветку
+    if (m_textView
         && (obj == m_textView || obj == m_textView->viewport())
         && event->type() == QEvent::MouseButtonPress) {
         auto *me = static_cast<QMouseEvent *>(event);
-        // Координаты: у viewport pos локальный; у самого QTextBrowser — тоже
         QPoint pos = me ? me->pos() : QPoint();
-        if (obj == m_textView && m_textView->viewport()) {
-            // если фильтр на браузере — переводим в viewport
+        if (obj == m_textView && m_textView->viewport())
             pos = m_textView->viewport()->mapFrom(m_textView, pos);
-        }
         const QString a = m_textView->anchorAt(pos);
-        // Не снимать при клике по лупе (verseact / vm / menu) — меню снова поставит заливку
         const bool lupaIcon = a.startsWith(QLatin1String("verseact:"))
             || a.startsWith(QLatin1String("vm:"))
             || a.startsWith(QLatin1String("menu:"))
             || a.startsWith(QLatin1String("xref:"))
             || a.contains(QLatin1String("verseact"))
             || a.contains(QLatin1String("xref:"));
-        if (!lupaIcon)
+        if (!lupaIcon) {
             clearLupaMark();
+            // Убрать жёлтую подсветку поиска (HTML + ExtraSelection)
+            if (!m_lastSearchQuery.isEmpty()
+                || (m_textView && !m_textView->extraSelections().isEmpty()))
+                clearSearchHighlight(true);
+        }
     }
     return QWidget::eventFilter(obj, event);
 }
@@ -3431,6 +3456,34 @@ void BibleView::markActiveVerseSoft(int verse)
     if (startPos < 0)
         return;
 
+    // Жёсткий предел: якорь подвала главы (не заливаем навигацию)
+    int footerPos = -1;
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (!frag.isValid())
+                continue;
+            const QTextCharFormat fmt = frag.charFormat();
+            for (QString n : fmt.anchorNames()) {
+                if (n.startsWith(QLatin1Char('#')))
+                    n = n.mid(1);
+                if (n == QLatin1String("chfooter") || n == QLatin1String("nav-footer")) {
+                    if (footerPos < 0)
+                        footerPos = frag.position();
+                }
+            }
+            const QString href = fmt.anchorHref();
+            if (!href.isEmpty() && href.contains(QStringLiteral("chnav:"))) {
+                if (footerPos < 0)
+                    footerPos = frag.position();
+            }
+        }
+    }
+    if (footerPos > startPos) {
+        if (endPos < 0 || endPos > footerPos)
+            endPos = footerPos;
+    }
+
     // Конец стиха: до следующего якоря или до конца связанных блоков
     if (endPos <= startPos) {
         QTextCursor tmp(doc);
@@ -3466,7 +3519,15 @@ void BibleView::markActiveVerseSoft(int verse)
                     if (ok && vn > verse)
                         hitNext = true;
                 }
+                // Подвал главы (Предыдущая / Следующая) — не часть стиха
+                if (!href.isEmpty() && href.contains(QStringLiteral("chnav:")))
+                    hitNext = true;
             }
+            // Текст «Предыдущая» / «Следующая» без ссылки на стих
+            const QString bt = b.text();
+            if (bt.contains(QString::fromUtf8("Предыдущая"))
+                || bt.contains(QString::fromUtf8("Следующая")))
+                hitNext = true;
             if (hitNext)
                 break;
             endPos = b.position() + b.length() - 1;
@@ -3476,18 +3537,42 @@ void BibleView::markActiveVerseSoft(int verse)
         // не включать номер следующего стиха
         endPos = qMax(startPos, endPos - 1);
     }
+    if (footerPos > startPos && endPos > footerPos)
+        endPos = footerPos - 1;
+    if (endPos < startPos)
+        endPos = startPos;
 
     // По одной FullWidthSelection на каждый блок — сплошная заливка без «дыр»
+    // Блоки подвала (chnav) не заливаем
+    auto blockIsFooter = [](const QTextBlock &b) -> bool {
+        if (!b.isValid())
+            return false;
+        const QString t = b.text();
+        if (t.contains(QString::fromUtf8("Предыдущая"))
+            || t.contains(QString::fromUtf8("Следующая")))
+            return true;
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (!frag.isValid())
+                continue;
+            const QString href = frag.charFormat().anchorHref();
+            if (!href.isEmpty() && href.contains(QStringLiteral("chnav:")))
+                return true;
+        }
+        return false;
+    };
+
     const QColor softBg(0xFF, 0xE8, 0xD0);
     QList<QTextEdit::ExtraSelection> sels;
     QTextCursor sc(doc);
     sc.setPosition(startPos);
     QTextBlock block = sc.block();
     while (block.isValid() && block.position() <= endPos) {
+        if (blockIsFooter(block))
+            break;
         QTextCursor bc(block);
         bc.movePosition(QTextCursor::StartOfBlock);
         bc.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
-        // для последнего блока ограничим, но FullWidth всё равно красит всю строку
         QTextEdit::ExtraSelection sel;
         sel.cursor = bc;
         sel.format.setBackground(softBg);
@@ -3507,6 +3592,30 @@ void BibleView::clearLupaMark()
     if (m_lupaActiveVerse == 0 && !(m_textView && !m_textView->extraSelections().isEmpty()))
         return;
     m_lupaActiveVerse = 0;
+    if (m_textView)
+        m_textView->setExtraSelections({});
+}
+
+void BibleView::clearSearchHighlight(bool reloadChapter)
+{
+    ++m_searchGen; // гасим отложенные scrollToSearchMatch
+    m_highlightVerse = 0;
+    const bool hadQuery = !m_lastSearchQuery.isEmpty();
+    m_lastSearchQuery.clear();
+    m_lupaActiveVerse = 0;
+    if (m_textView) {
+        m_textView->setExtraSelections({});
+        QTextCursor cur = m_textView->textCursor();
+        cur.clearSelection();
+        m_textView->setTextCursor(cur);
+    }
+    if (reloadChapter && hadQuery) {
+        // Без verseChanged — иначе sync зальёт соседние окна
+        const bool prev = m_blockSettingsSave;
+        m_blockSettingsSave = true;
+        loadChapter();
+        m_blockSettingsSave = prev;
+    }
     if (m_textView)
         m_textView->setExtraSelections({});
 }
@@ -4153,11 +4262,8 @@ void BibleView::goTo(int book, int chapter, int verse)
     m_currentVerse = verse;
     loadChapter();
     refillVerseCombo(verse);
-    if (verse > 1) {
-        QTimer::singleShot(80, this, [this, book, chapter, verse]() {
-            revealParallelVerse(book, chapter, verse);
-        });
-    }
+    // Не заливаем весь стих жёлтым здесь — это давало «заливку» соседних окон
+    // при поиске/очистке через sync. Подсветка слова — только через scrollToSearchMatch.
     m_blockSettingsSave = prevBlock;
     addHistoryEntry(book, chapter, verse > 0 ? verse : 1);
     savePanelState(this);
@@ -4500,29 +4606,30 @@ void BibleView::loadChapter()
             "</div>")
                              .arg(headerText);
 
-        // Красивые стрелки внизу главы: предыдущая / следующая
-        QString prevLabel = QString::fromUtf8("◀  Предыдущая");
-        QString nextLabel = QString::fromUtf8("Следующая  ▶");
-        QString centerLabel;
+        // Только ◀ Глава N ▶ по центру (без «Предыдущая/Следующая»)
+        QString centerHtml;
         if (!isDictionary && m_currentChapter > 0) {
             const QString chWord = m_module ? m_module->chapterLabel(m_currentBook)
                                             : QString::fromUtf8("Глава");
-            centerLabel = QStringLiteral("%1 %2").arg(chWord).arg(m_currentChapter);
+            const QString chText = QStringLiteral("%1 %2").arg(chWord).arg(m_currentChapter);
+            centerHtml = QStringLiteral(
+                "<a class='chnav' href='chnav:prev' style='color:#8a5a2b;text-decoration:none;"
+                "font-weight:700;font-size:1.1em;padding:0 10px;'>◀</a>"
+                "<span style='color:#8a7a68;font-size:0.95em;'>%1</span>"
+                "<a class='chnav' href='chnav:next' style='color:#8a5a2b;text-decoration:none;"
+                "font-weight:700;font-size:1.1em;padding:0 10px;'>▶</a>")
+                .arg(chText.toHtmlEscaped());
         } else {
-            centerLabel = headerText;
+            centerHtml = QStringLiteral(
+                "<span style='color:#8a7a68;font-size:0.95em;'>%1</span>")
+                .arg(headerText);
         }
+        // Якорь chfooter — граница: заливка лупы сюда не заходит
         QString footer = QStringLiteral(
-            "<div style='margin:1.6em 0 0.4em 0; padding-top:12px; border-top:1px solid #d4c4a8;'>"
-            "<table width='100%' cellspacing='0' cellpadding='0' style='border:none;'>"
-            "<tr>"
-            "<td align='left' width='33%' style='vertical-align:middle;'>"
-            "<a class='chnav' href='chnav:prev'>%1</a></td>"
-            "<td align='center' width='34%' style='vertical-align:middle;"
-            "color:#8a7a68; font-size:0.9em;'>%2</td>"
-            "<td align='right' width='33%' style='vertical-align:middle;'>"
-            "<a class='chnav' href='chnav:next'>%3</a></td>"
-            "</tr></table></div>")
-            .arg(prevLabel.toHtmlEscaped(), centerLabel.toHtmlEscaped(), nextLabel.toHtmlEscaped());
+            "<a name='chfooter'></a>"
+            "<div style='margin:1.6em 0 0.4em 0; padding-top:12px; border-top:1px solid #d4c4a8;"
+            "text-align:center;'>%1</div>")
+            .arg(centerHtml);
 
         setBrowserHtml(m_textView, header + html + footer);
         m_textView->moveCursor(QTextCursor::Start);
@@ -4546,6 +4653,10 @@ void BibleView::showParallelForCurrent()
 void BibleView::scrollToSearchMatch(const QString &query, int verse)
 {
     if (!m_textView || query.trimmed().isEmpty())
+        return;
+    // Поиск уже очищен — не подсвечивать снова (отложенные таймеры)
+    if (m_lastSearchQuery.trimmed().isEmpty()
+        || m_lastSearchQuery.trimmed().simplified() != query.trimmed().simplified())
         return;
 
     // 1) Сначала к якорю стиха
@@ -4591,7 +4702,10 @@ void BibleView::scrollToSearchMatch(const QString &query, int verse)
     sel.format.setForeground(QColor(26, 16, 0));
     m_textView->setExtraSelections({sel});
 
-    m_textView->setTextCursor(found);
+    // Курсор без selection — иначе QTextBrowser иногда заливает весь абзац
+    QTextCursor caret(found);
+    caret.setPosition(found.selectionStart());
+    m_textView->setTextCursor(caret);
     m_textView->ensureCursorVisible();
 
     QScrollBar *sb = m_textView->verticalScrollBar();
@@ -4608,11 +4722,17 @@ void BibleView::scrollToSearchMatch(const QString &query, int verse)
 
 void BibleView::onSearch()
 {
+    // Показать боковую панель ЭТОГО окна — иначе результаты пишутся в скрытый список
+    emit requestActivatePanel();
+
+    if (!m_searchResults)
+        return;
     m_searchResults->clear();
     if (!m_module)
         return;
 
-    const QString q = m_searchEdit->text().trimmed();
+    ++m_searchGen;
+    const QString q = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
     m_lastSearchQuery = q;
     if (q.isEmpty()) {
         m_highlightVerse = 0;
@@ -4659,10 +4779,15 @@ void BibleView::onSearch()
 
     const QString qFind = m_lastSearchQuery;
     const int verse = first.verse;
-    QTimer::singleShot(60, this, [this, qFind, verse]() {
+    const int gen = m_searchGen;
+    QTimer::singleShot(60, this, [this, qFind, verse, gen]() {
+        if (gen != m_searchGen)
+            return;
         scrollToSearchMatch(qFind, verse);
     });
-    QTimer::singleShot(220, this, [this, qFind, verse]() {
+    QTimer::singleShot(220, this, [this, qFind, verse, gen]() {
+        if (gen != m_searchGen)
+            return;
         scrollToSearchMatch(qFind, verse);
     });
 }
@@ -4674,11 +4799,21 @@ void BibleView::onClearSearchResults()
         m_searchResults->clear();
     if (m_searchEdit)
         m_searchEdit->clear();
-    m_lastSearchQuery.clear();
-    m_highlightVerse = 0;
-    if (m_textView)
-        m_textView->setExtraSelections({});
-    loadChapter(); // перерисовать без подсветки поиска
+    // Снять подсветку во всех панелях (без sync между ними)
+    if (QWidget *top = window()) {
+        const auto views = top->findChildren<BibleView *>();
+        for (BibleView *v : views) {
+            if (v)
+                v->clearSearchHighlight(true);
+        }
+        // Повторно снять ExtraSelections — на случай таймеров
+        for (BibleView *v : views) {
+            if (v && v->m_textView)
+                v->m_textView->setExtraSelections({});
+        }
+    } else {
+        clearSearchHighlight(true);
+    }
 }
 
 void BibleView::onSearchResultClicked()
@@ -4695,10 +4830,15 @@ void BibleView::onSearchResultClicked()
     // После загрузки главы: прокрутить к найденному слову и подсветить
     const QString q = m_lastSearchQuery;
     const int verse = m_highlightVerse;
-    QTimer::singleShot(60, this, [this, q, verse]() {
+    const int gen = m_searchGen;
+    QTimer::singleShot(60, this, [this, q, verse, gen]() {
+        if (gen != m_searchGen)
+            return;
         scrollToSearchMatch(q, verse);
     });
-    QTimer::singleShot(200, this, [this, q, verse]() {
+    QTimer::singleShot(200, this, [this, q, verse, gen]() {
+        if (gen != m_searchGen)
+            return;
         scrollToSearchMatch(q, verse);
     });
 }

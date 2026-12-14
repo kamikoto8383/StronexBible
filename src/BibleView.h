@@ -52,6 +52,7 @@ signals:
     void requestLoadModule();
     void requestClosePanel();
     void requestAddPanel();
+    void requestActivatePanel();
     /** Открыть ссылку (книга/глава/стих) в синодальном переводе активного окна */
     void requestOpenReference(const QString &bookName, int chapter, int verse);
     void verseChanged(int book, int chapter, int verse);
@@ -93,6 +94,7 @@ private slots:
     /** Фон активного стиха при лупе: бледно-оранжевый, без прыжка скролла. */
     void markActiveVerseSoft(int verse);
     void clearLupaMark();
+    void clearSearchHighlight(bool reloadChapter = false);
     void onBookmarkClicked();
     void onRemoveBookmark();
     void onClearBookmarks();
@@ -137,6 +139,7 @@ private:
     bool m_showXrefIcons = true;
     int m_lupaActiveVerse = 0; // стих с бледно-оранжевым фоном после лупы
     QString m_lastSearchQuery;
+    int m_searchGen = 0; // отмена отложенных scrollToSearchMatch
     int m_highlightVerse = 0;
     QString m_pendingSnippet;
 
