@@ -2451,6 +2451,13 @@ QVector<SearchHit> Module::search(const QString &query, int limit) const
         } else if (snip.length() > 120) {
             snip = snip.left(117) + QStringLiteral("...");
         }
+        // Номера Стронга в списке результатов не показываем
+        {
+            static const QRegularExpression reStrong(
+                QStringLiteral(R"(\b[GHgh]\s*\d{1,5}[a-z]?\b)"));
+            snip.replace(reStrong, QString());
+            snip = snip.simplified();
+        }
         h.snippet = snip;
         hits.append(h);
         if (limit > 0 && hits.size() >= limit)

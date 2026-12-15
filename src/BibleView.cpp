@@ -6,6 +6,8 @@
 #include <functional>
 #include <QApplication>
 #include <QClipboard>
+#include <QToolTip>
+#include <QStatusBar>
 #include <QTextDocument>
 #include <QCursor>
 #include <QCoreApplication>
@@ -1097,6 +1099,45 @@ static QString stripStrongNums(const QString &html)
     out.replace(QRegularExpression(QStringLiteral(R"(\[\s*\])")), QString());
     out.replace(QRegularExpression(QStringLiteral(R"( {2,})")), QStringLiteral(" "));
     return out;
+}
+
+
+/** HTML стиха → обычный текст; keepStrong=false убирает номера Стронга. */
+static QString plainFromVerseHtml(const QString &html, bool keepStrong)
+{
+    QString s = html;
+    if (!keepStrong)
+        s = stripStrongNums(s);
+    s.replace(QRegularExpression(QStringLiteral("<[^>]+>")), QStringLiteral(" "));
+    if (!keepStrong) {
+        static const QRegularExpression reGH(
+            QStringLiteral(R"(\b[GHgh]\s*\d{1,5}[a-z]?\b)"));
+        s.replace(reGH, QString());
+    }
+    s.replace(QChar(0x2029), QChar(' '));
+    s.replace(QRegularExpression(QStringLiteral(R"(\s+)")), QStringLiteral(" "));
+    return s.trimmed();
+}
+
+static QString makeVerseRef(const QString &bookName, int chapter, int v1, int v2 = 0)
+{
+    if (v2 > v1 && v1 > 0)
+        return QStringLiteral("%1 %2:%3–%4").arg(bookName).arg(chapter).arg(v1).arg(v2);
+    if (v1 > 0)
+        return QStringLiteral("%1 %2:%3").arg(bookName).arg(chapter).arg(v1);
+    return QStringLiteral("%1 %2").arg(bookName).arg(chapter);
+}
+
+static void notifyCopied(QWidget *ctx, const QString &ref)
+{
+    const QString msg = QString::fromUtf8("Скопировано: %1").arg(ref);
+    if (auto *mw = qobject_cast<QMainWindow *>(ctx ? ctx->window() : nullptr)) {
+        if (QStatusBar *sb = mw->statusBar()) {
+            sb->showMessage(msg, 2800);
+            return;
+        }
+    }
+    QToolTip::showText(QCursor::pos(), msg, ctx, QRect(), 2800);
 }
 
 /** Скрыть греческий/еврейский оригинал в подстрочнике (класс il-greek). */
@@ -3070,11 +3111,11 @@ bool BibleView::eventFilter(QObject *obj, QEvent *event)
             || a.contains(QLatin1String("verseact"))
             || a.contains(QLatin1String("xref:"));
         if (!lupaIcon) {
+            // Только снять заливки — НЕ перезагружать главу и не трогать selection,
+            // иначе клик для копирования уносит в начало главы.
             clearLupaMark();
-            // Убрать жёлтую подсветку поиска (HTML + ExtraSelection)
-            if (!m_lastSearchQuery.isEmpty()
-                || (m_textView && !m_textView->extraSelections().isEmpty()))
-                clearSearchHighlight(true);
+            if (m_textView && !m_textView->extraSelections().isEmpty())
+                m_textView->setExtraSelections({});
         }
     }
     return QWidget::eventFilter(obj, event);
@@ -3352,8 +3393,39 @@ void BibleView::onTextContextMenu(const QPoint &pos)
             onAddBookmark();
         }
     } else if (chosen == actCopy) {
-        m_textView->copy();
+        QString plain = selected;
+        if (!m_showStrongNums) {
+            static const QRegularExpression reGH(
+                QStringLiteral(R"(\b[GHgh]\s*\d{1,5}[a-z]?\b)"));
+            plain.replace(reGH, QString());
+        }
+        plain = plain.simplified();
+        int v1 = 0, v2 = 0;
+        {
+            static const QRegularExpression reV2(
+                QStringLiteral(R"((?:^|[\u2029])\s*(\d{1,3})(?=\D))"));
+            auto it = reV2.globalMatch(selected);
+            while (it.hasNext()) {
+                const int vn = it.next().captured(1).toInt();
+                if (vn <= 0 || vn > 200)
+                    continue;
+                if (v1 == 0)
+                    v1 = vn;
+                v2 = vn;
+            }
+        }
+        if (v1 <= 0)
+            v1 = v2 = (m_currentVerse > 0 ? m_currentVerse : 0);
+        const QString bookName = m_bookCombo ? m_bookCombo->currentText() : QString();
+        const int chapter = m_currentChapter > 0 ? m_currentChapter
+            : (m_chapterCombo ? m_chapterCombo->currentData().toInt() : 0);
+        const QString ref = makeVerseRef(bookName, chapter, v1, v2);
+        const QString clip = plain.isEmpty() ? ref : (ref + QLatin1Char('\n') + plain);
+        if (QClipboard *cb = QGuiApplication::clipboard())
+            cb->setText(clip);
+        notifyCopied(this, ref);
     } else if (chosen == actSelectAll) {
+
         m_textView->selectAll();
     }
 }
@@ -3603,11 +3675,12 @@ void BibleView::clearSearchHighlight(bool reloadChapter)
     const bool hadQuery = !m_lastSearchQuery.isEmpty();
     m_lastSearchQuery.clear();
     m_lupaActiveVerse = 0;
+    const int keepVerse = m_currentVerse;
+    int keepScroll = 0;
     if (m_textView) {
         m_textView->setExtraSelections({});
-        QTextCursor cur = m_textView->textCursor();
-        cur.clearSelection();
-        m_textView->setTextCursor(cur);
+        if (QScrollBar *sb = m_textView->verticalScrollBar())
+            keepScroll = sb->value();
     }
     if (reloadChapter && hadQuery) {
         // Без verseChanged — иначе sync зальёт соседние окна
@@ -3615,6 +3688,26 @@ void BibleView::clearSearchHighlight(bool reloadChapter)
         m_blockSettingsSave = true;
         loadChapter();
         m_blockSettingsSave = prev;
+        // Вернуться к тому же месту (loadChapter ставит курсор в начало)
+        const int v = keepVerse;
+        const int sc = keepScroll;
+        QTimer::singleShot(0, this, [this, v, sc]() {
+            if (!m_textView)
+                return;
+            if (v > 0)
+                m_textView->scrollToAnchor(QStringLiteral("v%1").arg(v));
+            else if (QScrollBar *sb = m_textView->verticalScrollBar())
+                sb->setValue(sc);
+            m_textView->setExtraSelections({});
+        });
+        QTimer::singleShot(80, this, [this, v, sc]() {
+            if (!m_textView)
+                return;
+            if (v > 0)
+                m_textView->scrollToAnchor(QStringLiteral("v%1").arg(v));
+            else if (QScrollBar *sb = m_textView->verticalScrollBar())
+                sb->setValue(sc);
+        });
     }
     if (m_textView)
         m_textView->setExtraSelections({});
@@ -4720,6 +4813,8 @@ void BibleView::scrollToSearchMatch(const QString &query, int verse)
 }
 
 
+static QString historyPlaceLabel(Module *mod, int bookId, int chapter, int verse, const QString &bookName);
+
 void BibleView::onSearch()
 {
     // Показать боковую панель ЭТОГО окна — иначе результаты пишутся в скрытый список
@@ -4749,12 +4844,36 @@ void BibleView::onSearch()
         booksHit.insert(r.book);
 
     for (const auto &r : results) {
-        QString label = QString("%1 %2:%3 — %4")
-                            .arg(r.bookName).arg(r.chapter).arg(r.verse).arg(r.snippet);
+        int canon = m_module->canonicalBookNumber(r.book);
+        if (canon <= 0)
+            canon = r.book;
+        QString abbr;
+        if (canon >= 1 && canon <= 66)
+            abbr = Module::bookAbbr(canon);
+        else
+            abbr = historyPlaceLabel(m_module, r.book, r.chapter, r.verse, r.bookName)
+                       .section(QLatin1Char(' '), 0, 0);
+        QString snip = r.snippet;
+        {
+            static const QRegularExpression reStrong(
+                QStringLiteral(R"(\b[GHgh]\s*\d{1,5}[a-z]?\b)"));
+            snip.replace(reStrong, QString());
+            snip = snip.simplified();
+        }
+        const QString label = QStringLiteral("%1 %2:%3 — %4")
+                                  .arg(abbr)
+                                  .arg(r.chapter)
+                                  .arg(r.verse)
+                                  .arg(snip);
         auto *item = new QListWidgetItem(label, m_searchResults);
         item->setData(Qt::UserRole, r.book);
         item->setData(Qt::UserRole + 1, r.chapter);
         item->setData(Qt::UserRole + 2, r.verse);
+        item->setToolTip(QStringLiteral("%1 %2:%3\n%4")
+                             .arg(r.bookName)
+                             .arg(r.chapter)
+                             .arg(r.verse)
+                             .arg(snip));
     }
     if (results.isEmpty()) {
         m_searchResults->addItem(QString::fromUtf8(
@@ -5116,10 +5235,13 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
             return;
         }
         if (chosen == actCopy) {
-            const QString ref = QStringLiteral("%1 %2:%3").arg(bookName).arg(chapter).arg(verse);
-            const QString clip = plain.isEmpty() ? ref : (ref + QLatin1Char('\n') + plain);
+            const QString clean = plainFromVerseHtml(
+                m_module->getVerseText(book, chapter, verse), m_showStrongNums);
+            const QString ref = makeVerseRef(bookName, chapter, verse);
+            const QString clip = clean.isEmpty() ? ref : (ref + QLatin1Char('\n') + clean);
             if (QClipboard *cb = QGuiApplication::clipboard())
                 cb->setText(clip);
+            notifyCopied(this, ref);
             return;
         }
         if (chosen == actComment) {
@@ -5639,10 +5761,16 @@ void BibleView::onAnchorClicked(const QUrl &url)
             };
 
             if (chosen == actCopy) {
-                QString text = m_module->getVerseText(book, chapter, verse);
-                QTextDocument doc;
-                doc.setHtml(text);
-                QApplication::clipboard()->setText(doc.toPlainText());
+                const QString clean = plainFromVerseHtml(
+                    m_module->getVerseText(book, chapter, verse), m_showStrongNums);
+                QString bname = m_module->bookNameById(book);
+                if (bname.isEmpty())
+                    bname = QString::number(book);
+                const QString ref = makeVerseRef(bname, chapter, verse);
+                const QString clip = clean.isEmpty() ? ref : (ref + QLatin1Char('\n') + clean);
+                if (QClipboard *cb = QGuiApplication::clipboard())
+                    cb->setText(clip);
+                notifyCopied(this, ref);
             } else if (chosen == actCompare) {
                 QString refStr = getRef(book, chapter, verse);
                 QString html = QString::fromUtf8("<div class='ref-title'>Сравнение переводов: %1</div>")
@@ -6087,16 +6215,63 @@ static QString shortModuleLabel(const QString &fullName)
     return cut.isEmpty() ? fullName.left(12) : cut;
 }
 
-/** Место для строки истории: «Наум 1:1» (канонич. аббр. или имя из записи). */
-static QString historyPlaceLabel(int bookId, int chapter, int verse, const QString &bookName)
+/** Место для строки истории: «Мф 16:18» (канонич. аббр.). */
+static QString historyPlaceLabel(Module *mod, int bookId, int chapter, int verse, const QString &bookName)
 {
+    int canon = bookId;
+    if (mod) {
+        const int n = mod->canonicalBookNumber(bookId);
+        if (n > 0)
+            canon = n;
+    }
     QString bookPart;
-    if (bookId >= 1 && bookId <= 66)
-        bookPart = Module::bookAbbr(bookId);
-    if (bookPart.isEmpty() || bookPart == QString::number(bookId)) {
-        bookPart = bookName.trimmed();
-        if (bookPart.size() > 18)
-            bookPart = bookPart.left(16) + QString::fromUtf8("…");
+    if (canon >= 1 && canon <= 66)
+        bookPart = Module::bookAbbr(canon);
+    if (bookPart.isEmpty() || bookPart == QString::number(canon)
+        || bookPart == QString::number(bookId)) {
+        QString n = bookName.trimmed();
+        if (n.startsWith(QString::fromUtf8("От ")))
+            n = n.mid(3);
+        else if (n.startsWith(QString::fromUtf8("К ")))
+            n = n.mid(2);
+        else if (n.startsWith(QString::fromUtf8("Книга ")))
+            n = n.mid(6);
+        const QString low = n.toLower();
+        auto setIf = [&](const char *key, const char *abbr) {
+            if (bookPart.isEmpty() && low.contains(QString::fromUtf8(key)))
+                bookPart = QString::fromUtf8(abbr);
+        };
+        setIf("матфе", "Мф");
+        setIf("марк", "Мк");
+        setIf("лук", "Лк");
+        setIf("иоанн", "Ин");
+        setIf("деяни", "Деян");
+        setIf("римлян", "Рим");
+        setIf("коринф", "Кор");
+        setIf("галатам", "Гал");
+        setIf("ефесян", "Еф");
+        setIf("филиппий", "Флп");
+        setIf("колоссян", "Кол");
+        setIf("фессалоник", "Фес");
+        setIf("тимофе", "Тим");
+        setIf("иаков", "Иак");
+        setIf("петр", "Пет");
+        setIf("иуд", "Иуд");
+        setIf("евре", "Евр");
+        setIf("откровен", "Откр");
+        setIf("бытие", "Быт");
+        setIf("исход", "Исх");
+        setIf("псалт", "Пс");
+        setIf("псалм", "Пс");
+        setIf("притч", "Прит");
+        setIf("исаи", "Ис");
+        setIf("иерем", "Иер");
+        setIf("иезек", "Иез");
+        if (bookPart.isEmpty()) {
+            bookPart = n;
+            if (bookPart.size() > 12)
+                bookPart = bookPart.left(10) + QString::fromUtf8("…");
+        }
     }
     if (verse > 0)
         return QStringLiteral("%1 %2:%3").arg(bookPart).arg(chapter).arg(verse);
@@ -6119,7 +6294,7 @@ void BibleView::refreshHistoryList()
         const int chapter = p[2].toInt();
         const int verse = p[3].toInt();
         const QString bookName = p[4];
-        const QString place = historyPlaceLabel(book, chapter, verse, bookName);
+        const QString place = historyPlaceLabel(m_module, book, chapter, verse, bookName);
         const QString modShort = shortModuleLabel(mod);
         // «Наум 1:1 · НРП» — сначала место, модуль коротко
         const QString label = QString::fromUtf8("%1 · %2").arg(place, modShort);
