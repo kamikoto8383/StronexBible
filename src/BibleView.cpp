@@ -162,7 +162,7 @@ public:
 protected:
     void showPopup() override
     {
-        // Больше видимых строк — длинный список книг Библии
+        // Больше видимых строк — длинный список книг / стихов
         if (maxVisibleItems() < 25)
             setMaxVisibleItems(25);
 
@@ -172,11 +172,24 @@ protected:
         if (v) {
             v->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
             v->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-            // убедиться, что можно доскроллить до последнего пункта
-            if (v->model() && v->model()->rowCount() > 0) {
-                // не прыгаем — только политика скролла
-            }
+            // Не обрезать «10», «12»… до «…» (Qt 6 / Mint 22)
+            v->setTextElideMode(Qt::ElideNone);
         }
+
+        // Ширина popup по самому длинному пункту (+ запас под скролл), не уже комбобокса
+        int contentW = width();
+        {
+            const QFontMetrics fm(v ? v->font() : font());
+            for (int i = 0; i < count(); ++i)
+                contentW = qMax(contentW, fm.horizontalAdvance(itemText(i)) + 8);
+            contentW += 28; // padding + полоса прокрутки
+            contentW = qMax(contentW, 72);
+            // не раздувать на весь экран для длинных названий книг
+            contentW = qMin(contentW, 420);
+        }
+
+        if (v)
+            v->setMinimumWidth(contentW);
 
         QWidget *popup = this->findChild<QFrame *>();
         if (!popup) {
@@ -186,14 +199,10 @@ protected:
         if (!popup)
             return;
 
-        // Ширина не меньше комбобокса
-        const int w = qMax(popup->width(), width());
-        // Не принудительно move() вниз — Qt сам учитывает край экрана.
-        // Только подогнать ширину, сохранив позицию, выбранную Qt.
-        if (popup->width() < w)
-            popup->resize(w, popup->height());
+        if (popup->width() < contentW)
+            popup->resize(contentW, popup->height());
 
-        // Если попап всё же ушёл за низ экрана — поднять
+        // Если попап ушёл за низ экрана — поднять
         const QRect screen = popup->screen() ? popup->screen()->availableGeometry()
                                              : QRect();
         if (screen.isValid()) {
@@ -206,11 +215,16 @@ protected:
                 g.moveTop(screen.top() + 4);
                 popup->setGeometry(g);
             }
-            // если всё ещё не влазит — уменьшить высоту, скролл внутри
             g = popup->geometry();
             if (g.height() > screen.height() - 20) {
                 g.setHeight(screen.height() - 20);
                 g.moveTop(screen.top() + 10);
+                popup->setGeometry(g);
+            }
+            // не вылезать за правый край
+            g = popup->geometry();
+            if (g.right() > screen.right()) {
+                g.moveRight(screen.right() - 4);
                 popup->setGeometry(g);
             }
         }
@@ -2674,8 +2688,8 @@ BibleView::BibleView(QWidget *parent)
     m_chapterNavLabel = makeNavLabel(QString::fromUtf8("Глава:"));
     m_chapterNavLabel->setToolTip(QString::fromUtf8("Глава"));
     m_chapterCombo = new AnchoredComboBox(this);
-    m_chapterCombo->setMinimumWidth(48);
-    m_chapterCombo->setMaximumWidth(72);
+    m_chapterCombo->setMinimumWidth(52);
+    m_chapterCombo->setMaximumWidth(88);
     m_chapterCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_chapterCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 
@@ -2696,8 +2710,8 @@ BibleView::BibleView(QWidget *parent)
     m_verseNavLabel = makeNavLabel(QString::fromUtf8("Стих:"));
     m_verseNavLabel->setToolTip(QString::fromUtf8("Стих"));
     m_verseCombo = new AnchoredComboBox(this);
-    m_verseCombo->setMinimumWidth(48);
-    m_verseCombo->setMaximumWidth(72);
+    m_verseCombo->setMinimumWidth(52);
+    m_verseCombo->setMaximumWidth(88);
     m_verseCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_verseCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_verseCombo->setToolTip(QString::fromUtf8("Выбор стиха"));
@@ -2895,34 +2909,8 @@ BibleView::BibleView(QWidget *parent)
         connect(clearSearchBtn, &QPushButton::clicked, this, &BibleView::onClearSearchResults);
     }
 
-    // Параллельные места — под поиском; клик открывает синодальный текст во всплывающем окне
-    histLay->addWidget(new QLabel(QString::fromUtf8("Параллельные места:"), histPage));
-    m_parallelList = new QListWidget(histPage);
-    m_parallelList->setMinimumHeight(90);
-    m_parallelList->setMaximumHeight(160);
-    histLay->addWidget(m_parallelList);
-    connect(m_parallelList, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
-        if (!item || !item->data(Qt::UserRole).isValid())
-            return;
-        const int b = item->data(Qt::UserRole).toInt();
-        const int c = item->data(Qt::UserRole + 1).toInt();
-        const int v1 = item->data(Qt::UserRole + 2).toInt();
-        int v2 = item->data(Qt::UserRole + 3).toInt();
-        if (v2 < v1)
-            v2 = v1;
-        // Основные окна не трогаем — только Справка с синодальным текстом
-        const QString bookName = (b >= 1 && b <= 66)
-            ? canonicalBookNameByNum(b)
-            : Module::bookAbbr(b);
-        const QString html = htmlSynodalOnly(bookName, c, v1, v2);
-        showWordInfo(html);
-    });
-    connect(m_parallelList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
-        if (!item)
-            return;
-        // тот же обработчик, что и single click
-        emit m_parallelList->itemClicked(item);
-    });
+    // Панель «Параллельные места» убрана — открываются из меню лупы
+    m_parallelList = nullptr;
 
     m_sideTabs->addTab(histPage, QString::fromUtf8("История"));
     m_sideTabs->addTab(sideTools, QString::fromUtf8("Закладки"));
@@ -3199,6 +3187,8 @@ void BibleView::fillVerseCombo(int book, int chapter, int selectVerse)
         m_verseCombo->addItem(label, v);
     }
     m_verseCombo->setToolTip(QString::fromUtf8("Выбор стиха"));
+    if (m_verseCombo->view())
+        m_verseCombo->view()->setTextElideMode(Qt::ElideNone);
 
     int ix = m_verseCombo->findData(selectVerse);
     if (ix < 0)
@@ -4257,7 +4247,8 @@ void BibleView::setModule(Module *module)
     m_bookCombo->clear();
     ensureBookComboDelegate(m_bookCombo);
     m_searchResults->clear();
-    m_parallelList->clear();
+    if (m_parallelList)
+        m_parallelList->clear();
 
     if (!m_module || !m_module->isValid()) {
         m_moduleLabel->setText(QString::fromUtf8("Модуль не выбран"));
@@ -4739,7 +4730,7 @@ void BibleView::loadChapter()
 
 void BibleView::showParallelForCurrent()
 {
-    showParallelsForVerse(m_currentBook, m_currentChapter, m_currentVerse);
+    // Раньше обновляло боковой список; теперь параллели — только по запросу (лупа / ⇅)
 }
 
 
@@ -4964,12 +4955,8 @@ void BibleView::onSearchResultClicked()
 
 void BibleView::showParallelsForVerse(int book, int chapter, int verse)
 {
-    if (!m_parallelList)
-        return;
-    m_parallelList->clear();
     m_currentVerse = verse;
 
-    // Модульные id книг (MyBible и т.п.) → канон 1–66 для базы параллелей
     int canon = book;
     if (m_module) {
         const int n = m_module->canonicalBookNumber(book);
@@ -4977,54 +4964,162 @@ void BibleView::showParallelsForVerse(int book, int chapter, int verse)
             canon = n;
     }
 
+    const QString srcRef = Module::formatRef(canon, chapter, verse);
     const auto refs = Module::lookupCrossRefs(canon, chapter, verse);
     if (refs.isEmpty()) {
-        m_parallelList->addItem(QString::fromUtf8("Для %1 параллели не найдены")
-                                    .arg(Module::formatRef(canon, chapter, verse)));
+        showWordInfo(QString::fromUtf8(
+            "<div style='background:#f7f0e4;color:#2c1810;padding:0.6em'>"
+            "<div style='font-weight:700;font-size:1.1em;margin-bottom:0.5em'>Параллельные места</div>"
+            "<p style='color:#666'>Для <b>%1</b> параллели не найдены.</p></div>")
+                         .arg(srcRef.toHtmlEscaped()));
         return;
     }
 
-    auto *header = new QListWidgetItem(
-        QString::fromUtf8("Параллели для %1 (%2)")
-            .arg(Module::formatRef(canon, chapter, verse))
-            .arg(refs.size()),
-        m_parallelList);
-    header->setFlags(Qt::ItemIsEnabled);
+    // Один раз находим синодальный (или любой библейский) модуль — иначе зависание
+    auto resolveSynodal = []() -> Module * {
+        static Module *cached = nullptr;
+        if (cached && cached->isValid())
+            return cached;
+
+        QStringList roots;
+        roots << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                    + QStringLiteral("/modules");
+        roots << QDir::homePath() + QStringLiteral("/.local/share/StronexBible/modules");
+        roots << QDir::homePath() + QStringLiteral("/.local/share/ModulariuM/modules");
+        roots << QDir::homePath() + QStringLiteral("/.local/share/bibleapp/modules");
+        roots << QDir::homePath() + QStringLiteral("/.config/StronexBible/modules");
+        roots << QDir::homePath() + QStringLiteral("/.config/bibleapp/modules");
+
+        QString bestPath;
+        int bestScore = -1;
+        QString anyPath;
+        for (const QString &root : roots) {
+            QDir dir(root);
+            if (!dir.exists())
+                continue;
+            for (const QString &folder : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                const QString path = dir.absoluteFilePath(folder);
+                Module m(path);
+                if (!m.isValid() || !m.isBibleText())
+                    continue;
+                if (anyPath.isEmpty() && m.books().size() >= 39)
+                    anyPath = path;
+                const QString n = m.name().toLower();
+                int score = 0;
+                if (n.contains(QString::fromUtf8("синодальн")) || n.contains(QLatin1String("synodal")))
+                    score += 100;
+                if (n.contains(QString::fromUtf8("синод")))
+                    score += 40;
+                if (m.books().size() >= 66)
+                    score += 15;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestPath = path;
+                }
+            }
+        }
+        if (bestPath.isEmpty())
+            bestPath = anyPath;
+        if (bestPath.isEmpty())
+            return nullptr;
+        delete cached;
+        cached = new Module(bestPath);
+        if (!cached->isValid()) {
+            delete cached;
+            cached = nullptr;
+            return nullptr;
+        }
+        return cached;
+    };
+
+    Module *syn = resolveSynodal();
+
+    // Канон 1–66 → id книги в модуле
+    QHash<int, int> canonToId;
+    if (syn) {
+        for (const auto &bi : syn->books()) {
+            const int c = syn->canonicalBookNumber(bi.id);
+            if (c >= 1 && c <= 66)
+                canonToId.insert(c, bi.id);
+            else if (bi.id >= 1 && bi.id <= 66)
+                canonToId.insert(bi.id, bi.id);
+        }
+    }
+
+    auto plainVerse = [&](int refBook, int ch, int v) -> QString {
+        if (!syn || ch <= 0 || v <= 0)
+            return QString();
+        int id = canonToId.value(refBook, -1);
+        if (id < 0 && refBook >= 1 && refBook <= 66)
+            id = refBook; // fallback
+        if (id < 0)
+            return QString();
+        QString raw = syn->getVerseText(id, ch, v);
+        if (raw.isEmpty())
+            return QString();
+        raw = stripStrongNums(raw);
+        raw.replace(QRegularExpression(QStringLiteral("<[^>]+>")), QStringLiteral(" "));
+        raw.replace(QChar(0x00A0), QLatin1Char(' '));
+        return raw.simplified();
+    };
+
+    const int maxShow = 40; // достаточно и быстро
+    QString html;
+    html.reserve(refs.size() * 180);
+    html += QString::fromUtf8(
+        "<div style='background:#f7f0e4;color:#2c1810;padding:0.5em 0.35em'>"
+        "<div style='font-weight:700;font-size:1.15em;margin-bottom:0.3em'>Параллельные места</div>"
+        "<div style='color:#8a7a68;font-size:0.92em;margin-bottom:0.75em'>"
+        "К <b>%1</b> — %2 мест%3</div>")
+                .arg(srcRef.toHtmlEscaped())
+                .arg(refs.size())
+                .arg(syn ? QString::fromUtf8(" · %1").arg(syn->name().toHtmlEscaped())
+                         : QString::fromUtf8(" · текст недоступен (установите Синодальный)"));
 
     int shown = 0;
-    const int maxShow = 200;
     for (const auto &cr : refs) {
         if (shown >= maxShow) {
-            auto *more = new QListWidgetItem(
-                QString::fromUtf8("… и ещё %1 (показаны первые %2)")
-                    .arg(refs.size() - maxShow).arg(maxShow),
-                m_parallelList);
-            more->setFlags(Qt::ItemIsEnabled);
+            html += QString::fromUtf8(
+                "<p style='color:#8a7a68;margin-top:0.6em'>… и ещё %1 (показаны первые %2)</p>")
+                        .arg(refs.size() - maxShow)
+                        .arg(maxShow);
             break;
         }
-        QString label = cr.display;
-        if (!cr.note.isEmpty()) {
-            QString n = cr.note;
-            if (n == QLatin1String("tsk"))
-                n = QString::fromUtf8("TSK");
-            else if (n == QLatin1String("apocrypha"))
-                n = QString::fromUtf8("апокрифы");
-            else if (n == QLatin1String("synoptic"))
-                n = QString::fromUtf8("синоптики");
-            label += QString::fromUtf8("  · %1").arg(n);
+        const int v1 = cr.refVerseStart > 0 ? cr.refVerseStart : 1;
+        int v2 = cr.refVerseEnd >= v1 ? cr.refVerseEnd : v1;
+        if (v2 > v1 + 8)
+            v2 = v1 + 8; // не тянуть огромные диапазоны
+
+        const QString place = cr.display.isEmpty()
+                                  ? Module::formatRef(cr.refBook, cr.refChapter, v1, v2)
+                                  : cr.display;
+
+        QString body;
+        for (int vv = v1; vv <= v2; ++vv) {
+            const QString pt = plainVerse(cr.refBook, cr.refChapter, vv);
+            if (pt.isEmpty())
+                continue;
+            if (!body.isEmpty())
+                body += QLatin1Char(' ');
+            if (v2 > v1)
+                body += QStringLiteral("<b>%1</b> ").arg(vv);
+            body += pt.toHtmlEscaped();
         }
-        auto *item = new QListWidgetItem(label, m_parallelList);
-        item->setData(Qt::UserRole, cr.refBook);
-        item->setData(Qt::UserRole + 1, cr.refChapter);
-        item->setData(Qt::UserRole + 2, cr.refVerseStart);
-        item->setData(Qt::UserRole + 3,
-                      cr.refVerseEnd > cr.refVerseStart ? cr.refVerseEnd : cr.refVerseStart);
-        item->setToolTip(QString::fromUtf8("Открыть %1 в синодальном переводе (окно справки)")
-                             .arg(cr.display));
+        if (body.isEmpty())
+            body = QString::fromUtf8("<span style='color:#999'>текст не найден</span>");
+
+        html += QString::fromUtf8(
+            "<div style='margin:0 0 0.7em 0;padding:0.55em 0.7em;"
+            "border-left:3px solid #a67c3d;background:#fffaf0;"
+            "border-radius:0 6px 6px 0'>"
+            "<div style='font-weight:700;color:#5a4030;margin-bottom:0.25em'>%1</div>"
+            "<div style='line-height:1.4'>%2</div></div>")
+                    .arg(place.toHtmlEscaped(), body);
         ++shown;
     }
+    html += QStringLiteral("</div>");
+    showWordInfo(html);
 }
-
 
 
 void BibleView::showVerseMenu(int book, int chapter, int verse)
@@ -5087,6 +5182,7 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
             "}"
         ));
         QAction *actCompare = menu.addAction(QString::fromUtf8("Сравнить переводы"));
+        QAction *actParallels = menu.addAction(QString::fromUtf8("Параллельные места"));
         QAction *actCopy = menu.addAction(QString::fromUtf8("Копировать стих"));
         QAction *actComment = menu.addAction(QString::fromUtf8("Комментарии и толкования"));
 
@@ -5098,6 +5194,10 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
         markActiveVerseSoft(verse);
         QTimer::singleShot(80, this, [this, verse]() { markActiveVerseSoft(verse); });
 
+        if (chosen == actParallels) {
+            showParallelsForVerse(book, chapter, verse);
+            return;
+        }
         if (chosen == actCompare) {
             QStringList roots;
             roots << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/modules");
@@ -5877,10 +5977,6 @@ void BibleView::onAnchorClicked(const QUrl &url)
             if (chapter <= 0)
                 chapter = m_currentChapter;
             showParallelsForVerse(book, chapter, verse);
-            if (m_sideTabs)
-                m_sideTabs->setCurrentIndex(0); // «История» — там список параллелей
-            if (m_parallelList)
-                m_parallelList->setFocus();
         }
         return;
     }
