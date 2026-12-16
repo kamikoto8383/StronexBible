@@ -133,7 +133,7 @@ APP_VERSION="$(sed -n 's/.*setApplicationVersion(QStringLiteral("\([^"]*\)")).*/
 APP_VERSION="${APP_VERSION:-1.0.0}"
 ARCH="$(dpkg --print-architecture)"
 
-DEB_NAME="bibleapp_${APP_VERSION}_${ARCH}.deb"
+DEB_NAME="bibleapp_${APP_VERSION}_universal_${ARCH}.deb"
 
 if [ "$MAKE_DEB" -eq 1 ]; then
     echo ""
@@ -147,13 +147,10 @@ if [ "$MAKE_DEB" -eq 1 ]; then
     install -Dm755 "$BIN" "$STAGE/usr/bin/bibleapp"
     install -Dm644 resources/bibleapp.png "$STAGE/usr/share/pixmaps/bibleapp.png"
 
-    # Без встроенных модулей/словарей (синодальный, Thayer, Strong и т.д.)
+    # Данные программы: crossrefs, словари, встроенный Синодальный модуль,
+    # шрифты, значки и текст абзацев
     mkdir -p "$STAGE/usr/share/bibleapp"
-
-    # Шрифты (интерфейс)
-    if [ -d resources/fonts ]; then
-        cp -r resources/fonts "$STAGE/usr/share/bibleapp/fonts"
-    fi
+    cp -r resources/. "$STAGE/usr/share/bibleapp/"
 
     # Ярлык
     mkdir -p "$STAGE/usr/share/applications"

@@ -770,6 +770,8 @@ static QString htmlSynodalOnly(const QString &bookName, int chapter, int verseFr
     roots << QDir::homePath() + QStringLiteral("/.config/bibleapp/modules");
     roots << QDir::homePath() + QStringLiteral("/.config/ModulariuM/modules");
     roots << QDir::homePath() + QStringLiteral("/.config/StronexBible/modules");
+    roots << QCoreApplication::applicationDirPath() + QStringLiteral("/../share/bibleapp/modules");
+    roots << QStringLiteral("/usr/share/bibleapp/modules");
 
     QString bestPath;
     int bestScore = -1;
@@ -2095,6 +2097,100 @@ static bool moduleLooksSynodal(const Module *m)
  *  канонический номер книги (1–66), глава → номера стихов. */
 
 /** Простая монохромная иконка раскрытой книги (контур, высокая читаемость). */
+/** Иконки пунктов меню лупы: контурные, светлые под тёмное меню. */
+static QColor menuIconInk()
+{
+    return QColor(0xf0, 0xe6, 0xd6);
+}
+
+static QIcon makeMenuCompareIcon()
+{
+    QPixmap pm(18, 18);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QPen pen(menuIconInk(), 1.5);
+    pen.setJoinStyle(Qt::RoundJoin);
+    pen.setCapStyle(Qt::RoundCap);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    // Два столбца-перевода рядом
+    p.drawRoundedRect(QRectF(1.5, 2.5, 6.0, 13.0), 1.2, 1.2);
+    p.drawRoundedRect(QRectF(10.5, 2.5, 6.0, 13.0), 1.2, 1.2);
+    pen.setWidthF(1.1);
+    p.setPen(pen);
+    for (qreal y : {5.5, 8.0, 10.5}) {
+        p.drawLine(QPointF(3.0, y), QPointF(6.0, y));
+        p.drawLine(QPointF(12.0, y), QPointF(15.0, y));
+    }
+    return QIcon(pm);
+}
+
+static QIcon makeMenuParallelsIcon()
+{
+    QPixmap pm(18, 18);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QPen pen(menuIconInk(), 1.6);
+    pen.setJoinStyle(Qt::RoundJoin);
+    pen.setCapStyle(Qt::RoundCap);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    // Два сцепленных звена — ссылка на параллельное место
+    p.drawRoundedRect(QRectF(1.2, 5.5, 9.0, 7.0), 3.5, 3.5);
+    p.drawRoundedRect(QRectF(7.8, 5.5, 9.0, 7.0), 3.5, 3.5);
+    return QIcon(pm);
+}
+
+static QIcon makeMenuCopyIcon()
+{
+    QPixmap pm(18, 18);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QPen pen(menuIconInk(), 1.5);
+    pen.setJoinStyle(Qt::RoundJoin);
+    pen.setCapStyle(Qt::RoundCap);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    // Задний лист
+    p.drawRoundedRect(QRectF(2.0, 1.5, 9.5, 12.0), 1.5, 1.5);
+    // Передний лист перекрывает задний фоном меню
+    p.setBrush(QColor(0x2c, 0x26, 0x20));
+    p.drawRoundedRect(QRectF(6.0, 4.5, 9.8, 12.0), 1.5, 1.5);
+    // Строки текста на переднем листе
+    pen.setWidthF(1.1);
+    p.setPen(pen);
+    p.drawLine(QPointF(8.0, 8.0), QPointF(13.8, 8.0));
+    p.drawLine(QPointF(8.0, 10.8), QPointF(13.8, 10.8));
+    p.drawLine(QPointF(8.0, 13.6), QPointF(11.8, 13.6));
+    return QIcon(pm);
+}
+
+static QIcon makeMenuCommentIcon()
+{
+    QPixmap pm(18, 18);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QPen pen(menuIconInk(), 1.5);
+    pen.setJoinStyle(Qt::RoundJoin);
+    pen.setCapStyle(Qt::RoundCap);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    // Облачко комментария с хвостиком
+    p.drawRoundedRect(QRectF(1.5, 2.0, 15.0, 10.5), 2.5, 2.5);
+    p.drawLine(QPointF(5.2, 12.5), QPointF(4.2, 15.8));
+    p.drawLine(QPointF(4.2, 15.8), QPointF(8.6, 12.5));
+    // Строки текста внутри
+    pen.setWidthF(1.1);
+    p.setPen(pen);
+    p.drawLine(QPointF(4.2, 5.6), QPointF(13.8, 5.6));
+    p.drawLine(QPointF(4.2, 8.6), QPointF(11.4, 8.6));
+    return QIcon(pm);
+}
+
 static QIcon makeOpenBookIcon(int px = 22)
 {
     const int d = qMax(16, px);
@@ -2553,28 +2649,6 @@ BibleView::BibleView(QWidget *parent)
     searchLayout->addWidget(m_lupaBtn);
     connect(m_lupaBtn, &QPushButton::toggled, this, &BibleView::onToggleLupa);
 
-    searchLayout->addSpacing(3);
-    m_xrefBtn = new QPushButton(QString::fromUtf8("⇅"), this);
-    m_xrefBtn->setCheckable(true);
-    m_xrefBtn->setChecked(true);
-    m_xrefBtn->setFixedSize(28, 28);
-    m_xrefBtn->setMaximumWidth(28);
-    m_xrefBtn->setToolTip(QString::fromUtf8(
-        "Значки ⇅ у стихов: показать / скрыть параллельные места"));
-    m_xrefBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  font-weight:800; font-size:14px; border-radius:5px;"
-        "  border:1px solid #5a7a9a; background:#3a4a5a; color:#b0d0f0;"
-        "}"
-        "QPushButton:checked {"
-        "  background:#1565c0; color:#ffffff; border:1px solid #64b5f6;"
-        "}"
-        "QPushButton:hover { background:#4a5a6a; color:#e3f2fd; }"
-        "QPushButton:checked:hover { background:#1976d2; color:#ffffff; }"
-        "}"));
-    searchLayout->addWidget(m_xrefBtn);
-    connect(m_xrefBtn, &QPushButton::toggled, this, &BibleView::onToggleXrefIcons);
-
     searchLayout->addSpacing(10);
     m_searchEdit = new QLineEdit(this);
     m_searchEdit->setPlaceholderText(QString());
@@ -2792,13 +2866,6 @@ BibleView::BibleView(QWidget *parent)
             m_lupaBtn->setChecked(lupa);
             m_lupaBtn->blockSignals(false);
         }
-        const bool xref = appSettings().value(QStringLiteral("ui/showXrefIcons"), true).toBool();
-        m_showXrefIcons = xref;
-        if (m_xrefBtn) {
-            m_xrefBtn->blockSignals(true);
-            m_xrefBtn->setChecked(xref);
-            m_xrefBtn->blockSignals(false);
-        }
     }
 
 
@@ -2910,7 +2977,6 @@ BibleView::BibleView(QWidget *parent)
     }
 
     // Панель «Параллельные места» убрана — открываются из меню лупы
-    m_parallelList = nullptr;
 
     m_sideTabs->addTab(histPage, QString::fromUtf8("История"));
     m_sideTabs->addTab(sideTools, QString::fromUtf8("Закладки"));
@@ -4247,8 +4313,6 @@ void BibleView::setModule(Module *module)
     m_bookCombo->clear();
     ensureBookComboDelegate(m_bookCombo);
     m_searchResults->clear();
-    if (m_parallelList)
-        m_parallelList->clear();
 
     if (!m_module || !m_module->isValid()) {
         m_moduleLabel->setText(QString::fromUtf8("Модуль не выбран"));
@@ -4476,19 +4540,6 @@ void BibleView::onToggleLupa(bool on)
     loadChapter();
 }
 
-void BibleView::onToggleXrefIcons(bool on)
-{
-    m_showXrefIcons = on;
-    if (m_xrefBtn && m_xrefBtn->isChecked() != on) {
-        m_xrefBtn->blockSignals(true);
-        m_xrefBtn->setChecked(on);
-        m_xrefBtn->blockSignals(false);
-    }
-    appSettings().setValue(QStringLiteral("ui/showXrefIcons"), on);
-    appSettings().sync();
-    loadChapter();
-}
-
 void BibleView::showParagraphAnalysis(int book, int chapter, int vFrom, int vTo)
 {
     if (!m_module || vFrom <= 0 || vTo < vFrom)
@@ -4637,7 +4688,7 @@ void BibleView::loadChapter()
                               || type.contains(QLatin1String("concord"));
     int limit = isDictionary ? 100 : -1;
 
-    QString html = m_module->getChapterText(m_currentBook, m_currentChapter, m_lastSearchQuery, limit, m_showLupa, m_showXrefIcons);
+    QString html = m_module->getChapterText(m_currentBook, m_currentChapter, m_lastSearchQuery, limit, m_showLupa);
     // S# Стронг; Σ греческий в подстрочнике
     if (!isDictionary && !html.isEmpty()) {
         html = linkifyBibleRefs(html);
@@ -4718,7 +4769,6 @@ void BibleView::loadChapter()
         setBrowserHtml(m_textView, header + html + footer);
         m_textView->moveCursor(QTextCursor::Start);
     }
-    showParallelForCurrent();
     // При setModule/goTo (m_blockSettingsSave) не синхронизируем соседей —
     // иначе «первая книга» утащит все окна на Бытие при «+».
     if (!m_blockSettingsSave)
@@ -4726,12 +4776,6 @@ void BibleView::loadChapter()
 }
 
 
-
-
-void BibleView::showParallelForCurrent()
-{
-    // Раньше обновляло боковой список; теперь параллели — только по запросу (лупа / ⇅)
-}
 
 
 void BibleView::scrollToSearchMatch(const QString &query, int verse)
@@ -4978,8 +5022,10 @@ void BibleView::showParallelsForVerse(int book, int chapter, int verse)
     // Один раз находим синодальный (или любой библейский) модуль — иначе зависание
     auto resolveSynodal = []() -> Module * {
         static Module *cached = nullptr;
-        if (cached && cached->isValid())
+        if (cached && cached->isValid() && QDir(cached->path()).exists())
             return cached;
+        delete cached;
+        cached = nullptr;
 
         QStringList roots;
         roots << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
@@ -4989,6 +5035,9 @@ void BibleView::showParallelsForVerse(int book, int chapter, int verse)
         roots << QDir::homePath() + QStringLiteral("/.local/share/bibleapp/modules");
         roots << QDir::homePath() + QStringLiteral("/.config/StronexBible/modules");
         roots << QDir::homePath() + QStringLiteral("/.config/bibleapp/modules");
+        roots << QDir::homePath() + QStringLiteral("/.config/ModulariuM/modules");
+        roots << QCoreApplication::applicationDirPath() + QStringLiteral("/../share/bibleapp/modules");
+        roots << QStringLiteral("/usr/share/bibleapp/modules");
 
         QString bestPath;
         int bestScore = -1;
@@ -5063,7 +5112,6 @@ void BibleView::showParallelsForVerse(int book, int chapter, int verse)
         return raw.simplified();
     };
 
-    const int maxShow = 40; // достаточно и быстро
     QString html;
     html.reserve(refs.size() * 180);
     html += QString::fromUtf8(
@@ -5076,19 +5124,9 @@ void BibleView::showParallelsForVerse(int book, int chapter, int verse)
                 .arg(syn ? QString::fromUtf8(" · %1").arg(syn->name().toHtmlEscaped())
                          : QString::fromUtf8(" · текст недоступен (установите Синодальный)"));
 
-    int shown = 0;
     for (const auto &cr : refs) {
-        if (shown >= maxShow) {
-            html += QString::fromUtf8(
-                "<p style='color:#8a7a68;margin-top:0.6em'>… и ещё %1 (показаны первые %2)</p>")
-                        .arg(refs.size() - maxShow)
-                        .arg(maxShow);
-            break;
-        }
         const int v1 = cr.refVerseStart > 0 ? cr.refVerseStart : 1;
         int v2 = cr.refVerseEnd >= v1 ? cr.refVerseEnd : v1;
-        if (v2 > v1 + 8)
-            v2 = v1 + 8; // не тянуть огромные диапазоны
 
         const QString place = cr.display.isEmpty()
                                   ? Module::formatRef(cr.refBook, cr.refChapter, v1, v2)
@@ -5115,7 +5153,6 @@ void BibleView::showParallelsForVerse(int book, int chapter, int verse)
             "<div style='font-weight:700;color:#5a4030;margin-bottom:0.25em'>%1</div>"
             "<div style='line-height:1.4'>%2</div></div>")
                     .arg(place.toHtmlEscaped(), body);
-        ++shown;
     }
     html += QStringLiteral("</div>");
     showWordInfo(html);
@@ -5181,10 +5218,10 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
             "  margin: 4px 10px;"
             "}"
         ));
-        QAction *actCompare = menu.addAction(QString::fromUtf8("Сравнить переводы"));
-        QAction *actParallels = menu.addAction(QString::fromUtf8("Параллельные места"));
-        QAction *actCopy = menu.addAction(QString::fromUtf8("Копировать стих"));
-        QAction *actComment = menu.addAction(QString::fromUtf8("Комментарии и толкования"));
+        QAction *actCompare = menu.addAction(makeMenuCompareIcon(), QString::fromUtf8("Сравнить переводы"));
+        QAction *actParallels = menu.addAction(makeMenuParallelsIcon(), QString::fromUtf8("Параллельные места"));
+        QAction *actCopy = menu.addAction(makeMenuCopyIcon(), QString::fromUtf8("Копировать стих"));
+        QAction *actComment = menu.addAction(makeMenuCommentIcon(), QString::fromUtf8("Комментарии и толкования"));
 
         QAction *chosen = menu.exec(globalPos);
         if (!chosen)
@@ -5846,9 +5883,9 @@ void BibleView::onAnchorClicked(const QUrl &url)
                 "QMenu::item:selected { background-color:#4a4034; color:#fff8e8; }"
                 "QMenu::item:disabled { color:#8a7a68; }"
                 "QMenu::separator { height:1px; background:#6a5a48; margin:4px 10px; }"));
-            QAction *actCopy = menu.addAction(QString::fromUtf8("Копировать стих"));
-            QAction *actCompare = menu.addAction(QString::fromUtf8("Сравнить переводы"));
-            QAction *actComment = menu.addAction(QString::fromUtf8("Комментарии и толкования"));
+            QAction *actCopy = menu.addAction(makeMenuCopyIcon(), QString::fromUtf8("Копировать стих"));
+            QAction *actCompare = menu.addAction(makeMenuCompareIcon(), QString::fromUtf8("Сравнить переводы"));
+            QAction *actComment = menu.addAction(makeMenuCommentIcon(), QString::fromUtf8("Комментарии и толкования"));
 
             QAction *chosen = menu.exec(QCursor::pos());
             auto getRef = [this](int b, int c, int v) {

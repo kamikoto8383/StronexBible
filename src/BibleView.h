@@ -106,14 +106,12 @@ private slots:
     void onToggleGreekText(bool on);
     void onToggleParagraphs(bool on);
     void onToggleLupa(bool on);
-    void onToggleXrefIcons(bool on);
     void showParagraphAnalysis(int book, int chapter, int vFrom, int vTo);
 
 private:
     void loadChapter();
     static QString highlightTerms(const QString &escapedText, const QString &query);
     void applyTextStyle();
-    void showParallelForCurrent();
     void showParallelsForVerse(int book, int chapter, int verse);
     void loadBookmarks();
     void saveBookmarks();
@@ -136,7 +134,6 @@ private:
     bool m_showGreekText = true;
     bool m_showParagraphs = false;
     bool m_showLupa = false;
-    bool m_showXrefIcons = true;
     int m_lupaActiveVerse = 0; // стих с бледно-оранжевым фоном после лупы
     QString m_lastSearchQuery;
     int m_searchGen = 0; // отмена отложенных scrollToSearchMatch
@@ -168,10 +165,8 @@ private:
     QPushButton *m_greekBtn = nullptr;
     QPushButton *m_paraBtn = nullptr;
     QPushButton *m_lupaBtn = nullptr;
-    QPushButton *m_xrefBtn = nullptr;
     QLineEdit *m_searchEdit = nullptr;
     QListWidget *m_searchResults = nullptr;
-    QListWidget *m_parallelList = nullptr;
     QListWidget *m_bookmarkList = nullptr;
     QListWidget *m_historyList = nullptr;
     QLabel *m_fontLabel = nullptr;
