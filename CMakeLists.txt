@@ -19,6 +19,7 @@ set(SOURCES
     src/Converter.cpp
     src/BibleView.cpp
     src/ModuleManagerDialog.cpp
+    src/Theme.cpp
 )
 
 set(HEADERS
@@ -29,6 +30,7 @@ set(HEADERS
     src/Converter.h
     src/BibleView.h
     src/ModuleManagerDialog.h
+    src/Theme.h
 )
 
 qt6_add_resources(BIBLEAPP_RES resources/icons.qrc)

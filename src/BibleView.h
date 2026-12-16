@@ -42,6 +42,8 @@ public:
     /** Крестик и «+» на шапке панели (управление числом окон). */
     void setPanelChrome(bool canClose, bool canAdd);
     QWidget *sidePanelWidget() const { return m_sidePanel; }
+    /** Перекрасить панель под текущую тему (светлую / тёмную). */
+    void applyTheme();
 
     // Синхронный скролл: доля 0.0–1.0
     double scrollRatio() const;

@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 #include "BibleView.h"
 #include "ModuleManagerDialog.h"
+#include "Theme.h"
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -370,7 +371,24 @@ void MainWindow::setupUi()
         box.exec();
     });
 
+    // Переключатель темы в правом верхнем углу (в строке меню)
+    {
+        auto *corner = new QWidget(this);
+        auto *cornerLay = new QHBoxLayout(corner);
+        cornerLay->setContentsMargins(6, 0, 8, 0);
+        cornerLay->setSpacing(6);
+        auto *themeLabel = new QLabel(QString::fromUtf8("Тема"), corner);
+        themeLabel->setStyleSheet(QStringLiteral("color:%1; font-size:12px;").arg(Theme::instance().muted().name()));
+        connect(&Theme::instance(), &Theme::changed, themeLabel, [themeLabel](bool) {
+            themeLabel->setStyleSheet(QStringLiteral("color:%1; font-size:12px;").arg(Theme::instance().muted().name()));
+        });
+        cornerLay->addWidget(themeLabel);
+        cornerLay->addWidget(new ThemeSwitch(corner));
+        menuBar()->setCornerWidget(corner, Qt::TopRightCorner);
+    }
+
     m_centralRoot = new QWidget(this);
+    m_centralRoot->setObjectName(QStringLiteral("centralRoot"));
     setCentralWidget(m_centralRoot);
 
     auto *rootLayout = new QVBoxLayout(m_centralRoot);
@@ -446,18 +464,24 @@ void MainWindow::setupUi()
     m_splitRatioLabel->setObjectName(QStringLiteral("splitRatioBadge"));
     m_splitRatioLabel->setAlignment(Qt::AlignCenter);
     m_splitRatioLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
-    m_splitRatioLabel->setStyleSheet(QStringLiteral(
-        "QLabel#splitRatioBadge {"
-        "  background-color: rgba(30, 28, 26, 210);"
-        "  color: #f0e6d0;"
-        "  border: 1px solid #c9a227;"
-        "  border-radius: 10px;"
-        "  padding: 4px 12px;"
-        "  font-size: 12px;"
-        "  font-weight: 700;"
-        "  letter-spacing: 0.5px;"
-        "}"
-    ));
+    auto applyBadgeStyle = [this]() {
+        const Theme &t = Theme::instance();
+        const QString bg = t.isDark() ? QStringLiteral("rgba(30, 28, 26, 215)")
+                                      : QStringLiteral("rgba(255, 252, 245, 235)");
+        m_splitRatioLabel->setStyleSheet(QStringLiteral(
+            "QLabel#splitRatioBadge {"
+            "  background-color: %1;"
+            "  color: %2;"
+            "  border: 1px solid %3;"
+            "  border-radius: 10px;"
+            "  padding: 4px 12px;"
+            "  font-size: 12px;"
+            "  font-weight: 700;"
+            "  letter-spacing: 0.5px;"
+            "}").arg(bg, t.text().name(), t.accent().name()));
+    };
+    applyBadgeStyle();
+    connect(&Theme::instance(), &Theme::changed, this, [applyBadgeStyle](bool) { applyBadgeStyle(); });
     m_splitRatioLabel->hide();
     m_splitRatioHideTimer = new QTimer(this);
     m_splitRatioHideTimer->setSingleShot(true);

@@ -1,4 +1,5 @@
 #include "ModuleManagerDialog.h"
+#include "Theme.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QListWidget>
@@ -102,122 +103,27 @@ ModuleManagerDialog::ModuleManagerDialog(ModuleManager *manager, QWidget *parent
                        : windowTitle);
     resize(560, 420);
 
-    // Тёмный стиль как у окна «Фильтр»
-    const QColor bg(0x2c, 0x26, 0x20);
-    const QColor bgList(0x1e, 0x1a, 0x16);
-    const QColor fg(0xf0, 0xe6, 0xd6);
-    const QColor sel(0x4a, 0x40, 0x34);
-    const QColor accent(0xe0, 0x90, 0x00);
+    // Стиль диалога по текущей теме приложения
     {
         QPalette pal = this->palette();
+        const Theme &t = Theme::instance();
         for (int gi = 0; gi < 3; ++gi) {
             const auto g = static_cast<QPalette::ColorGroup>(gi);
-            pal.setColor(g, QPalette::Window, bg);
-            pal.setColor(g, QPalette::Base, bgList);
-            pal.setColor(g, QPalette::AlternateBase, bg);
-            pal.setColor(g, QPalette::Text, fg);
-            pal.setColor(g, QPalette::WindowText, fg);
-            pal.setColor(g, QPalette::ButtonText, fg);
-            pal.setColor(g, QPalette::BrightText, fg);
-            pal.setColor(g, QPalette::Button, QColor(0x4a, 0x40, 0x34));
-            pal.setColor(g, QPalette::Highlight, sel);
-            pal.setColor(g, QPalette::HighlightedText, QColor(0xff, 0xf8, 0xe8));
+            pal.setColor(g, QPalette::Window, t.window());
+            pal.setColor(g, QPalette::Base, t.base());
+            pal.setColor(g, QPalette::AlternateBase, t.hover());
+            pal.setColor(g, QPalette::Text, t.text());
+            pal.setColor(g, QPalette::WindowText, t.text());
+            pal.setColor(g, QPalette::ButtonText, t.text());
+            pal.setColor(g, QPalette::BrightText, t.selectionText());
+            pal.setColor(g, QPalette::Button, t.buttonBg());
+            pal.setColor(g, QPalette::Highlight, t.selection());
+            pal.setColor(g, QPalette::HighlightedText, t.selectionText());
         }
         setPalette(pal);
         setAutoFillBackground(true);
     }
-
-    setStyleSheet(QStringLiteral(
-        "QDialog {"
-        "  background-color: #2c2620;"
-        "  color: #f0e6d6;"
-        "}"
-        "QLabel {"
-        "  background-color: transparent;"
-        "  color: #f0e6d6;"
-        "}"
-        "QListWidget {"
-        "  background-color: #1e1a16;"
-        "  color: #f0e6d6;"
-        "  border: 1px solid #6a5a48;"
-        "  border-radius: 6px;"
-        "  outline: 0;"
-        "  font-size: 13px;"
-        "  padding: 4px;"
-        "}"
-        "QListWidget::item {"
-        "  background-color: #1e1a16;"
-        "  color: #f0e6d6;"
-        "  padding: 10px 12px;"
-        "  margin: 0px;"
-        "  min-height: 22px;"
-        "  border: none;"
-        "  border-bottom: 1px solid #3a322c;"
-        "  border-radius: 4px;"
-        "}"
-        "QListWidget::item:selected,"
-        "QListWidget::item:selected:active,"
-        "QListWidget::item:selected:!active {"
-        "  background-color: #4a4034;"
-        "  color: #fff8e8;"
-        "}"
-        "QListWidget::item:hover {"
-        "  background-color: #3a322c;"
-        "  color: #fff8e8;"
-        "}"
-        "QListWidget QScrollBar:vertical {"
-        "  background: #2c2620;"
-        "  width: 14px;"
-        "  margin: 0;"
-        "  border-radius: 7px;"
-        "  border: none;"
-        "}"
-        "QListWidget QScrollBar::handle:vertical {"
-        "  background: #6a5a48;"
-        "  min-height: 32px;"
-        "  border-radius: 7px;"
-        "  border: 1px solid #8a7050;"
-        "}"
-        "QListWidget QScrollBar::handle:vertical:hover {"
-        "  background: #8a7050;"
-        "}"
-        "QListWidget QScrollBar::add-line:vertical,"
-        "QListWidget QScrollBar::sub-line:vertical {"
-        "  height: 0; background: none;"
-        "}"
-        "QListWidget QScrollBar::add-page:vertical,"
-        "QListWidget QScrollBar::sub-page:vertical {"
-        "  background: #2c2620;"
-        "}"
-        "QScrollBar:horizontal {"
-        "  background: #2c2620;"
-        "  height: 12px;"
-        "}"
-        "QScrollBar::handle:horizontal {"
-        "  background: #6a5a48;"
-        "  border-radius: 5px;"
-        "}"
-        "QScrollBar::handle:horizontal:hover {"
-        "  background: #8a7050;"
-        "}"
-        "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {"
-        "  width: 0; background: none;"
-        "}"
-        "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {"
-        "  background: #2c2620;"
-        "}"
-        "QPushButton {"
-        "  background-color: #4a4034;"
-        "  color: #f5efe4;"
-        "  border: 1px solid #8a7050;"
-        "  border-radius: 6px;"
-        "  padding: 6px 14px;"
-        "  font-weight: 600;"
-        "}"
-        "QPushButton:hover { background-color: #5a5044; color: #fff8e8; }"
-        "QPushButton:pressed { background-color: #3a322c; color: #fff8e8; }"
-        "QPushButton:disabled { color: #8a7a68; background: #2c2620; border-color: #4a4034; }"
-    ));
+    setStyleSheet(Theme::instance().dialogStyleSheet());
 
     auto *layout = new QVBoxLayout(this);
 
@@ -237,24 +143,27 @@ ModuleManagerDialog::ModuleManagerDialog(ModuleManager *manager, QWidget *parent
             b->setCheckable(true);
             b->setMinimumHeight(32);
             b->setCursor(Qt::PointingHandCursor);
+            const Theme &t = Theme::instance();
             b->setStyleSheet(QStringLiteral(
                 "QPushButton {"
-                "  background-color: #4a4034;"
-                "  color: #f0e6d6;"
-                "  border: 1px solid #6a5a48;"
+                "  background-color: %1;"
+                "  color: %2;"
+                "  border: 1px solid %3;"
                 "  border-radius: 6px;"
                 "  padding: 6px 8px;"
                 "  font-weight: 600;"
                 "  font-size: 12px;"
                 "}"
                 "QPushButton:checked {"
-                "  background-color: #e09000;"
+                "  background-color: %4;"
                 "  color: #1a120a;"
-                "  border: 1px solid #f0c878;"
+                "  border: 1px solid %5;"
                 "}"
-                "QPushButton:hover { background-color: #5a5044; color: #fff8e8; }"
-                "QPushButton:checked:hover { background-color: #f0a020; color: #1a120a; }"
-            ));
+                "QPushButton:hover { background-color: %6; color: %7; }"
+                "QPushButton:checked:hover { background-color: %5; color: #1a120a; }")
+                .arg(t.buttonBg().name(), t.text().name(), t.border().name(),
+                     t.accent().name(), t.accent().lighter(130).name(),
+                     t.hover().name(), t.selectionText().name()));
             m_categoryGroup->addButton(b, id);
             catRow->addWidget(b);
             return b;
@@ -300,69 +209,12 @@ ModuleManagerDialog::ModuleManagerDialog(ModuleManager *manager, QWidget *parent
     m_list->setAutoFillBackground(true);
     m_list->setSpacing(2);
     m_list->setUniformItemSizes(false);
-    {
-        QPalette lp = m_list->palette();
-        for (int gi = 0; gi < 3; ++gi) {
-            const auto g = static_cast<QPalette::ColorGroup>(gi);
-            lp.setColor(g, QPalette::Base, bgList);
-            lp.setColor(g, QPalette::Text, fg);
-            lp.setColor(g, QPalette::WindowText, fg);
-            lp.setColor(g, QPalette::Window, bg);
-            lp.setColor(g, QPalette::HighlightedText, QColor(0xff, 0xf8, 0xe8));
-            lp.setColor(g, QPalette::Highlight, sel);
-        }
-        m_list->setPalette(lp);
-    }
 
-    // Чтобы CSS скролла не перебивала тема GTK/Mint — Fusion + стили на сам список
+    // Чтобы CSS скролла не перебивала тема GTK/Mint — Fusion + стили диалога
     if (QStyle *fusion = QStyleFactory::create(QStringLiteral("Fusion")))
         m_list->setStyle(fusion);
     m_list->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    m_list->setStyleSheet(QStringLiteral(
-        "QListWidget {"
-        "  background-color: #1e1a16;"
-        "  color: #f0e6d6;"
-        "  border: 1px solid #6a5a48;"
-        "  border-radius: 6px;"
-        "  outline: 0;"
-        "  font-size: 13px;"
-        "}"
-        "QListWidget::item {"
-        "  background-color: #1e1a16;"
-        "  color: #f0e6d6;"
-        "  padding: 10px 12px;"
-        "  min-height: 22px;"
-        "  border: none;"
-        "  border-bottom: 1px solid #3a322c;"
-        "}"
-        "QListWidget::item:selected {"
-        "  background-color: #4a4034;"
-        "  color: #fff8e8;"
-        "}"
-        "QListWidget::item:hover {"
-        "  background-color: #3a322c;"
-        "  color: #fff8e8;"
-        "}"
-        "QScrollBar:vertical {"
-        "  background: #2c2620;"
-        "  width: 14px;"
-        "  margin: 0px;"
-        "  border: none;"
-        "}"
-        "QScrollBar::handle:vertical {"
-        "  background: #6a5a48;"
-        "  min-height: 28px;"
-        "  border-radius: 6px;"
-        "}"
-        "QScrollBar::handle:vertical:hover { background: #8a7050; }"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
-        "  height: 0; border: none; background: none;"
-        "}"
-        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {"
-        "  background: #2c2620;"
-        "}"
-    ));
 
     layout->addWidget(m_list, 1);
 
@@ -727,7 +579,7 @@ void ModuleManagerDialog::onConvert()
 
     auto *detail = new QLabel(tr("Ожидание…"), &stepDlg);
     detail->setWordWrap(true);
-    detail->setStyleSheet(QStringLiteral("color:#666;"));
+    detail->setStyleSheet(QStringLiteral("color:%1;").arg(Theme::instance().muted().name()));
     lay->addWidget(detail);
 
     auto *log = new QTextEdit(&stepDlg);

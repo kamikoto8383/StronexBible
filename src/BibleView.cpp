@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <QVector>
 #include "BibleView.h"
+#include "Theme.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QComboBox>
@@ -1397,10 +1398,12 @@ public:
             "border-radius:6px; padding:2px 8px; font-weight:700; font-size:14px; "
             "font-family: 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif; }"
             "QPushButton:hover:enabled { background:#e8d5b5; }"
-            "QPushButton:disabled { color:#a09080; background:#f5efe4; border-color:#ddd0b8; }");
+            "QPushButton:disabled { color:#a09080; background:#f5efe4; border-color:#ddd0b8; }"
+            "QPushButton[compact=\"true\"] { padding: 0; }");
         for (QPushButton *b : {m_fontMinus, m_fontPlus}) {
             b->setCursor(Qt::PointingHandCursor);
             b->setFixedSize(40, 32);
+            b->setProperty("compact", true);
             b->setStyleSheet(fontBtnCss);
             b->setToolTip(b == m_fontMinus
                               ? QString::fromUtf8("Уменьшить шрифт")
@@ -1428,26 +1431,13 @@ public:
 
         applyPaperStyle();
         setAttribute(Qt::WA_StyledBackground, true);
-        {
-            QPalette pal = palette();
-            const QColor paper(0xf7, 0xf0, 0xe0);
-            for (int gi = 0; gi < 3; ++gi) {
-                const auto g = static_cast<QPalette::ColorGroup>(gi);
-                pal.setColor(g, QPalette::Window, paper);
-                pal.setColor(g, QPalette::Base, paper);
-                pal.setColor(g, QPalette::WindowText, QColor(0x1a, 0x12, 0x0a));
-                pal.setColor(g, QPalette::Text, QColor(0x1a, 0x12, 0x0a));
-            }
-            setPalette(pal);
-            if (m_browser)
-                m_browser->setPalette(pal);
-        }
         m_currentTitle = QString::fromUtf8("Справка");
         m_currentHtml = QString::fromUtf8(
             "<p class='hint'>Нажмите на греческое слово, номер Стронга или сноску в тексте — "
             "здесь появится информация.</p>");
         m_browser->setHtml(wrapHtml(m_currentHtml));
         updateFilterButtonState();
+        QObject::connect(&Theme::instance(), &Theme::changed, this, [this](bool) { refreshTheme(); });
     }
 
     QString documentCss() const
@@ -1479,22 +1469,61 @@ public:
 
     void applyPaperStyle()
     {
+        const Theme &t = Theme::instance();
         if (m_browser) {
             m_browser->setStyleSheet(QStringLiteral(
-                "QTextBrowser { background-color:#f7f0e0; color:#1a120a; border:1px solid #e0d0b0; "
-                "border-radius:6px; padding:0; selection-background-color:#e0d0a0; }"
-                "QTextBrowser QScrollBar:vertical { background:#f0e6d0; width:12px; border-radius:6px; }"
-                "QTextBrowser QScrollBar::handle:vertical { background:#c4b090; min-height:28px; border-radius:6px; }"
-                "QTextBrowser QScrollBar::add-line:vertical, QTextBrowser QScrollBar::sub-line:vertical { height:0; }"));
+                "QTextBrowser { background-color:%1; color:%2; border:1px solid %3; "
+                "border-radius:6px; padding:0; selection-background-color:%4; selection-color:%5; }"
+                "QTextBrowser QScrollBar:vertical { background:%6; width:12px; border-radius:6px; }"
+                "QTextBrowser QScrollBar::handle:vertical { background:%7; min-height:28px; border-radius:6px; }"
+                "QTextBrowser QScrollBar::add-line:vertical, QTextBrowser QScrollBar::sub-line:vertical { height:0; }")
+                .arg(t.paper().name(), t.text().name(), t.paperBorder().name(),
+                     t.selection().name(), t.selectionText().name(),
+                     t.scrollTrack().name(), t.scrollHandle().name()));
         }
-        setStyleSheet(QStringLiteral("QMainWindow { background-color:#f7f0e0; }"));
+        const QString btnCss = QStringLiteral(
+            "QPushButton { background:%1; color:%2; border:1px solid %3; "
+            "border-radius:6px; padding:4px 12px; font-weight:600; }"
+            "QPushButton:hover:enabled { background:%4; }"
+            "QPushButton:disabled { color:%5; background:%6; border-color:%3; }"
+            "QPushButton:checked { background:%7; color:%8; border-color:%9; }"
+            "QPushButton[compact=\"true\"] { padding: 0; }")
+            .arg(t.buttonBg().name(), t.text().name(), t.border().name(),
+                 t.hover().name(), t.muted().name(), t.inputBg().name(),
+                 t.selection().name(), t.selectionText().name(), t.accent().name());
+        for (QPushButton *b : {m_backBtn, m_filterBtn, m_fontMinus, m_fontPlus}) {
+            if (b)
+                b->setStyleSheet(btnCss);
+        }
+        if (m_fontLabel) {
+            m_fontLabel->setStyleSheet(QStringLiteral(
+                "color:%1; font-weight:700; min-width:28px; font-size:13px;")
+                .arg(t.text().name()));
+        }
+        setStyleSheet(QStringLiteral("QMainWindow { background-color:%1; }")
+                          .arg(t.paper().name()));
+    }
+
+    void refreshTheme()
+    {
+        applyPaperStyle();
+        const int keep = m_browser && m_browser->verticalScrollBar()
+                             ? m_browser->verticalScrollBar()->value() : 0;
+        refreshContentOnly();
+        if (m_browser) {
+            QTimer::singleShot(0, m_browser, [this, keep]() {
+                if (m_browser && m_browser->verticalScrollBar())
+                    m_browser->verticalScrollBar()->setValue(keep);
+            });
+        }
     }
 
     QString wrapHtml(const QString &html) const
     {
-        return QStringLiteral(
+        const QString page = QStringLiteral(
             "<!DOCTYPE html><html><head><meta charset='utf-8'><style>%1</style></head>"
             "<body>%2</body></html>").arg(documentCss(), html);
+        return Theme::instance().adaptHtml(page);
     }
 
     void onPopupAnchorClicked(const QUrl &url)
@@ -1904,23 +1933,20 @@ public:
         dlg.setModal(true);
         dlg.setMinimumSize(360, 420);
         dlg.resize(400, 480);
-        dlg.setStyleSheet(QStringLiteral(
-            "QDialog { background-color:#2c2620; color:#f0e6d6; }"
-            "QLabel { color:#f0e6d6; }"
-            "QPushButton { background:#4a4034; color:#f5efe4; border:1px solid #8a7050; "
-            "border-radius:6px; padding:6px 14px; font-weight:600; }"
-            "QPushButton:hover { background:#5a5044; }"
-            "QListWidget { background-color:#1e1a16; color:#f0e6d6; border:1px solid #6a5a48; "
-            "border-radius:6px; padding:4px; outline:none; font-size:13px; }"
-            "QListWidget::item { padding:6px 8px; border-radius:4px; }"
-            "QListWidget::item:selected { background:#4a4034; color:#fff8e8; }"
-            "QListWidget::item:hover { background:#3a322c; }"
-            /* Заметные квадраты галочек */
-            "QListWidget::indicator { width:18px; height:18px; border:2px solid #d4a85a; "
-            "border-radius:3px; background:#2a241c; margin-right:8px; }"
-            "QListWidget::indicator:unchecked { background:#2a241c; border:2px solid #d4a85a; }"
-            "QListWidget::indicator:checked { background:#e09000; border:2px solid #f0c878; }"
-            "QListWidget::indicator:checked:hover { background:#f0a020; }"));
+        dlg.setStyleSheet(Theme::instance().dialogStyleSheet()
+            + QStringLiteral(
+                "QListWidget::item { padding:6px 8px; border-radius:4px; }"
+                /* Заметные квадраты галочек */
+                "QListWidget::indicator { width:18px; height:18px; border:2px solid %1; "
+                "border-radius:3px; background:%2; margin-right:8px; }"
+                "QListWidget::indicator:unchecked { background:%2; border:2px solid %1; }"
+                "QListWidget::indicator:checked { background:%3; border:2px solid %4; }"
+                "QListWidget::indicator:checked:hover { background:%5; }")
+                .arg(Theme::instance().accent().name(),
+                     Theme::instance().inputBg().name(),
+                     Theme::instance().accent().name(),
+                     Theme::instance().accent().lighter(130).name(),
+                     Theme::instance().accent().lighter(115).name()));
 
         auto *lay = new QVBoxLayout(&dlg);
         auto *hint = new QLabel(
@@ -2100,7 +2126,7 @@ static bool moduleLooksSynodal(const Module *m)
 /** Иконки пунктов меню лупы: контурные, светлые под тёмное меню. */
 static QColor menuIconInk()
 {
-    return QColor(0xf0, 0xe6, 0xd6);
+    return Theme::instance().menuText();
 }
 
 static QIcon makeMenuCompareIcon()
@@ -2157,7 +2183,7 @@ static QIcon makeMenuCopyIcon()
     // Задний лист
     p.drawRoundedRect(QRectF(2.0, 1.5, 9.5, 12.0), 1.5, 1.5);
     // Передний лист перекрывает задний фоном меню
-    p.setBrush(QColor(0x2c, 0x26, 0x20));
+    p.setBrush(Theme::instance().menuBg());
     p.drawRoundedRect(QRectF(6.0, 4.5, 9.8, 12.0), 1.5, 1.5);
     // Строки текста на переднем листе
     pen.setWidthF(1.1);
@@ -2484,6 +2510,106 @@ static QString wrapSynodalParagraphs(const QString &html, int book, int chapter,
     return out;
 }
 
+/** Монохромная кнопка-переключатель с векторным значком.
+ *  Выключена — прозрачный фон и контурный значок; наведение — мягкая подсветка;
+ *  включена — инверсная заливка, состояние видно сразу. */
+class MonoIconButton : public QPushButton
+{
+public:
+    enum Kind { Strong, Greek, Paragraphs, Lupa };
+
+    explicit MonoIconButton(Kind kind, QWidget *parent = nullptr)
+        : QPushButton(parent), m_kind(kind)
+    {
+        setCheckable(true);
+        setCursor(Qt::PointingHandCursor);
+        setFixedSize(30, 28);
+        setMaximumWidth(30);
+        setAttribute(Qt::WA_Hover, true);
+        QObject::connect(&Theme::instance(), &Theme::changed, this, [this](bool) { update(); });
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const Theme &t = Theme::instance();
+        const bool checked = isChecked();
+        const bool hover = m_hovered || underMouse();
+
+        QColor bg = Qt::transparent;
+        QColor border = Qt::transparent;
+        QColor ink = t.text();
+        if (checked) {
+            bg = t.text();
+            border = t.text();
+            ink = t.isDark() ? QColor(0x1e, 0x1a, 0x16) : QColor(0xff, 0xfa, 0xf0);
+        } else if (hover) {
+            bg = t.hover();
+            border = t.border();
+        }
+
+        const QRectF r = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+        p.setPen(border.alpha() == 0 ? Qt::NoPen : QPen(border, 1.0));
+        p.setBrush(bg);
+        p.drawRoundedRect(r, 6.0, 6.0);
+
+        const QRectF ir(width() / 2.0 - 9.0, height() / 2.0 - 9.0, 18.0, 18.0);
+        drawIcon(p, ir, ink);
+    }
+
+    void enterEvent(QEnterEvent *event) override
+    {
+        m_hovered = true;
+        update();
+        QPushButton::enterEvent(event);
+    }
+
+    void leaveEvent(QEvent *event) override
+    {
+        m_hovered = false;
+        update();
+        QPushButton::leaveEvent(event);
+    }
+
+private:
+    void drawIcon(QPainter &p, const QRectF &r, const QColor &ink)
+    {
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing, true);
+        if (m_kind == Lupa) {
+            QPen pen(ink, 1.8);
+            pen.setCapStyle(Qt::RoundCap);
+            pen.setJoinStyle(Qt::RoundJoin);
+            p.setPen(pen);
+            p.setBrush(Qt::NoBrush);
+            const QRectF circle(r.left() + 1.5, r.top() + 1.5, 10.5, 10.5);
+            p.drawEllipse(circle);
+            p.drawLine(QPointF(circle.right() - 1.6, circle.bottom() - 1.6),
+                       QPointF(r.right() - 1.5, r.bottom() - 1.5));
+        } else {
+            QFont f(QStringLiteral("DejaVu Sans"));
+            f.setBold(true);
+            f.setPixelSize(m_kind == Strong ? 12 : 15);
+            p.setFont(f);
+            p.setPen(ink);
+            QString text;
+            if (m_kind == Strong)
+                text = QStringLiteral("S#");
+            else if (m_kind == Greek)
+                text = QString::fromUtf8("Σ");
+            else
+                text = QString::fromUtf8("¶");
+            p.drawText(r, Qt::AlignCenter, text);
+        }
+        p.restore();
+    }
+
+    Kind m_kind;
+    bool m_hovered = false;
+};
+
 BibleView::BibleView(QWidget *parent)
     : QWidget(parent)
 {
@@ -2563,89 +2689,37 @@ BibleView::BibleView(QWidget *parent)
     connect(m_loadBtn, &QPushButton::clicked, this, &BibleView::requestLoadModule);
 
     searchLayout->addSpacing(4);
-    m_strongBtn = new QPushButton(QString::fromUtf8("S#"), this);
-    m_strongBtn->setCheckable(true);
+    m_strongBtn = new MonoIconButton(MonoIconButton::Strong, this);
     m_strongBtn->setChecked(false);
-    m_strongBtn->setFixedSize(32, 28);
-    m_strongBtn->setMaximumWidth(32);
     m_strongBtn->setToolTip(QString::fromUtf8("S# — номера Стронга (G/H): показать / скрыть"));
-    m_strongBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  font-weight:800; font-size:15px; border-radius:5px;"
-        "  border:1px solid #5a6a8a; background:#3a4560; color:#a8b8d0;"
-        "}"
-        "QPushButton:checked {"
-        "  background:#1e88e5; color:#ffffff; border:1px solid #64b5f6;"
-        "}"
-        "QPushButton:hover { background:#4a5a7a; color:#e3f2fd; }"
-        "QPushButton:checked:hover { background:#2196f3; color:#ffffff; }"
-        "}"));
+    m_strongBtn->setAccessibleName(QString::fromUtf8("Номера Стронга"));
     searchLayout->addWidget(m_strongBtn);
     connect(m_strongBtn, &QPushButton::toggled, this, &BibleView::onToggleStrongNums);
 
     searchLayout->addSpacing(3);
-    m_greekBtn = new QPushButton(QString::fromUtf8("Σ"), this);
-    m_greekBtn->setCheckable(true);
+    m_greekBtn = new MonoIconButton(MonoIconButton::Greek, this);
     m_greekBtn->setChecked(true);
-    m_greekBtn->setFixedSize(28, 28);
-    m_greekBtn->setMaximumWidth(28);
     m_greekBtn->setToolTip(QString::fromUtf8(
         "Σ — греческий (и исходный) текст в подстрочниках: показать / скрыть"));
-    m_greekBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  font-weight:800; font-size:15px; border-radius:5px;"
-        "  border:1px solid #2e7d32; background:#1b3d20; color:#a5d6a7;"
-        "}"
-        "QPushButton:checked {"
-        "  background:#2e7d32; color:#ffffff; border:1px solid #81c784;"
-        "}"
-        "QPushButton:hover { background:#2a4a30; color:#e8f5e9; }"
-        "QPushButton:checked:hover { background:#388e3c; color:#ffffff; }"
-        "}"));
+    m_greekBtn->setAccessibleName(QString::fromUtf8("Греческий текст"));
     searchLayout->addWidget(m_greekBtn);
     connect(m_greekBtn, &QPushButton::toggled, this, &BibleView::onToggleGreekText);
 
     searchLayout->addSpacing(3);
-    m_paraBtn = new QPushButton(QString::fromUtf8("¶"), this);
-    m_paraBtn->setCheckable(true);
+    m_paraBtn = new MonoIconButton(MonoIconButton::Paragraphs, this);
     m_paraBtn->setChecked(false);
-    m_paraBtn->setFixedSize(28, 28);
-    m_paraBtn->setMaximumWidth(28);
     m_paraBtn->setToolTip(QString::fromUtf8(
-        "Абзацы: скобки у смысловых блоков (Синодальный). Клик по скобке — схема и смысл"));
-    m_paraBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  font-weight:800; font-size:15px; border-radius:5px;"
-        "  border:1px solid #7e57c2; background:#4a3a60; color:#d1c4e9;"
-        "}"
-        "QPushButton:checked {"
-        "  background:#8e24aa; color:#ffffff; border:1px solid #ce93d8;"
-        "}"
-        "QPushButton:hover { background:#5e4a78; color:#f3e5f5; }"
-        "QPushButton:checked:hover { background:#9c27b0; color:#ffffff; }"
-        "}"));
+        "¶ — абзацы: скобки у смысловых блоков (Синодальный). Клик по скобке — схема и смысл"));
+    m_paraBtn->setAccessibleName(QString::fromUtf8("Абзацы"));
     searchLayout->addWidget(m_paraBtn);
     connect(m_paraBtn, &QPushButton::toggled, this, &BibleView::onToggleParagraphs);
 
     searchLayout->addSpacing(3);
-    m_lupaBtn = new QPushButton(QString::fromUtf8("🔍"), this);
-    m_lupaBtn->setCheckable(true);
+    m_lupaBtn = new MonoIconButton(MonoIconButton::Lupa, this);
     m_lupaBtn->setChecked(false);
-    m_lupaBtn->setFixedSize(28, 28);
-    m_lupaBtn->setMaximumWidth(28);
     m_lupaBtn->setToolTip(QString::fromUtf8(
         "Лупа у стихов: сравнение переводов, комментарии (Синодальный)"));
-    m_lupaBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  font-weight:800; font-size:13px; border-radius:5px;"
-        "  border:1px solid #c47a20; background:#5a4030; color:#ffcc80;"
-        "}"
-        "QPushButton:checked {"
-        "  background:#ef6c00; color:#ffffff; border:1px solid #ffb74d;"
-        "}"
-        "QPushButton:hover { background:#6d4c3a; color:#ffe0b2; }"
-        "QPushButton:checked:hover { background:#f57c00; color:#ffffff; }"
-        "}"));
+    m_lupaBtn->setAccessibleName(QString::fromUtf8("Лупа"));
     searchLayout->addWidget(m_lupaBtn);
     connect(m_lupaBtn, &QPushButton::toggled, this, &BibleView::onToggleLupa);
 
@@ -2656,15 +2730,17 @@ BibleView::BibleView(QWidget *parent)
     m_searchEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_searchEdit->setStyleSheet(QStringLiteral(
         "QLineEdit {"
-        "  color: #ffffff;"
-        "  background-color: rgba(0,0,0,40%);"
-        "  border: 1px solid #666666;"
-        "  border-radius: 3px;"
+        "  color: %1;"
+        "  background-color: %2;"
+        "  border: 1px solid %3;"
+        "  border-radius: 5px;"
         "  padding: 4px 8px;"
-        "  selection-background-color: #5a7aaa;"
-        "  selection-color: #ffffff;"
+        "  selection-background-color: %4;"
+        "  selection-color: %5;"
         "}"
-    ));
+    ).arg(Theme::instance().text().name(), Theme::instance().inputBg().name(),
+           Theme::instance().border().name(), Theme::instance().selection().name(),
+           Theme::instance().selectionText().name()));
     searchLayout->addWidget(m_searchEdit, 1);
 
     // Белая непрозрачная подсказка поверх поля (пока пусто)
@@ -2673,12 +2749,12 @@ BibleView::BibleView(QWidget *parent)
         hint->setObjectName(QStringLiteral("searchHint"));
         hint->setStyleSheet(QStringLiteral(
             "QLabel#searchHint {"
-            "  color: #ffffff;"
+            "  color: %1;"
             "  background: transparent;"
             "  padding-left: 8px;"
             "  font-size: 13px;"
             "}"
-        ));
+        ).arg(Theme::instance().muted().name()));
         hint->setAttribute(Qt::WA_TransparentForMouseEvents);
         hint->setGeometry(0, 0, m_searchEdit->width(), m_searchEdit->height());
         auto reposition = [hint](QLineEdit *edit) {
@@ -2771,11 +2847,13 @@ BibleView::BibleView(QWidget *parent)
     m_prevBtn->setToolTip(QString::fromUtf8("Предыдущая глава (←)"));
     m_prevBtn->setFixedSize(28, 28);
     m_prevBtn->setMaximumWidth(28);
+    m_prevBtn->setProperty("compact", true);
 
     m_nextBtn = new QPushButton(QString::fromUtf8("▶"), this);
     m_nextBtn->setToolTip(QString::fromUtf8("Следующая глава (→)"));
     m_nextBtn->setFixedSize(28, 28);
     m_nextBtn->setMaximumWidth(28);
+    m_nextBtn->setProperty("compact", true);
 
     m_chapterLabel = new QLabel(this);
     m_chapterLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
@@ -2792,10 +2870,12 @@ BibleView::BibleView(QWidget *parent)
 
     m_fontNavLabel = makeNavLabel(QString::fromUtf8("Шрифт:"));
     m_fontNavLabel->setToolTip(QString::fromUtf8("Размер шрифта"));
-    auto *fontMinus = new QPushButton("A−", this);
+    auto *fontMinus = new QPushButton(QString::fromUtf8("A−"), this);
     fontMinus->setFixedWidth(32);
+    fontMinus->setProperty("compact", true);
     auto *fontPlus = new QPushButton("A+", this);
     fontPlus->setFixedWidth(32);
+    fontPlus->setProperty("compact", true);
     m_fontLabel = new QLabel("13", this);
     m_fontLabel->setAlignment(Qt::AlignCenter);
     m_fontLabel->setFixedWidth(28);
@@ -3005,6 +3085,7 @@ BibleView::BibleView(QWidget *parent)
 
     applyTextStyle();
     loadHistory();
+    connect(&Theme::instance(), &Theme::changed, this, [this](bool) { applyTheme(); });
 }
 
 
@@ -3514,11 +3595,11 @@ void BibleView::revealTextSnippet(const QString &snippet)
     if (found.isNull())
         return;
 
-    // Жёлтая подсветка только этого фрагмента
+    // Подсветка только этого фрагмента
     QTextEdit::ExtraSelection sel;
     sel.cursor = found;
-    sel.format.setBackground(QColor(255, 226, 138));
-    sel.format.setForeground(QColor(26, 16, 0));
+    sel.format.setBackground(Theme::instance().highlightMark());
+    sel.format.setForeground(Theme::instance().highlightMarkText());
     m_textView->setExtraSelections({sel});
 
     m_textView->setTextCursor(found);
@@ -3690,7 +3771,7 @@ void BibleView::markActiveVerseSoft(int verse)
         return false;
     };
 
-    const QColor softBg(0xFF, 0xE8, 0xD0);
+    const QColor softBg = Theme::instance().softHighlight();
     QList<QTextEdit::ExtraSelection> sels;
     QTextCursor sc(doc);
     sc.setPosition(startPos);
@@ -3869,8 +3950,8 @@ void BibleView::revealParallelVerse(int book, int chapter, int verse)
 
     QTextEdit::ExtraSelection sel;
     sel.cursor = found;
-    sel.format.setBackground(QColor(255, 226, 138));
-    sel.format.setForeground(QColor(26, 16, 0));
+    sel.format.setBackground(Theme::instance().highlightMark());
+    sel.format.setForeground(Theme::instance().highlightMarkText());
     // Не трогаем setTextCursor с выделением на всё — только ExtraSelections
     // (иначе QTextBrowser иногда «ломает» отрисовку номеров/ссылок)
     m_textView->setExtraSelections({sel});
@@ -4030,17 +4111,18 @@ void BibleView::setActiveHighlight(bool active)
     if (m_activeBanner) {
         if (active) {
             m_activeBanner->setText(QString::fromUtf8("● Активное окно"));
+            const Theme &t = Theme::instance();
             m_activeBanner->setStyleSheet(QStringLiteral(
                 "QLabel {"
-                "  background-color: rgba(255, 255, 255, 0.92);"
-                "  color: #444444;"
+                "  background-color: %1;"
+                "  color: %2;"
                 "  font-weight: 600;"
                 "  font-size: 11px;"
-                "  border: 1px solid rgba(255, 255, 255, 0.5);"
+                "  border: 1px solid %3;"
                 "  border-radius: 4px;"
                 "  padding: 2px 8px;"
                 "}"
-            ));
+            ).arg(t.selection().name(), t.accent().name(), t.accent().name()));
             m_activeBanner->setVisible(true);
         } else {
             m_activeBanner->clear();
@@ -4096,43 +4178,93 @@ void BibleView::applyTextStyle()
     m_textView->setStyleSheet(
         QStringLiteral(
             "QTextBrowser {"
-            "  background-color: #f7f0e0;"
-            "  color: #2c1810;"
-            "  border: 1px solid #d4c4a8;"
+            "  background-color: %3;"
+            "  color: %4;"
+            "  border: 1px solid %5;"
             "  border-radius: 4px;"
             "  padding: 14px;"
             "  font-family: \"%1\", \"Noto Serif\", \"Gentium Plus\", \"Noto Serif Hebrew\", \"FreeSerif\", serif;"
             "  font-size: %2pt;"
-            "  selection-background-color: #e0d0a0;"
+            "  selection-background-color: %6;"
+            "  selection-color: %7;"
             "}"
             "QTextBrowser QScrollBar:vertical {"
-            "  background: #f0e6d0; width: 14px; margin: 0; border-radius: 7px;"
+            "  background: %8; width: 14px; margin: 0; border-radius: 7px;"
             "}"
             "QTextBrowser QScrollBar::handle:vertical {"
-            "  background: #c4b090; min-height: 32px; border-radius: 7px; border: 1px solid #a89070;"
+            "  background: %9; min-height: 32px; border-radius: 7px; border: 1px solid %10;"
             "}"
-            "QTextBrowser QScrollBar::handle:vertical:hover { background: #b09a78; }"
+            "QTextBrowser QScrollBar::handle:vertical:hover { background: %10; }"
             "QTextBrowser QScrollBar::add-line:vertical,"
             "QTextBrowser QScrollBar::sub-line:vertical { height: 0; background: none; }"
             "QTextBrowser QScrollBar::add-page:vertical,"
-            "QTextBrowser QScrollBar::sub-page:vertical { background: #f0e6d0; }"
+            "QTextBrowser QScrollBar::sub-page:vertical { background: %8; }"
             "QTextBrowser QScrollBar:horizontal {"
-            "  background: #f0e6d0; height: 14px; margin: 0; border-radius: 7px;"
+            "  background: %8; height: 14px; margin: 0; border-radius: 7px;"
             "}"
             "QTextBrowser QScrollBar::handle:horizontal {"
-            "  background: #c4b090; min-width: 32px; border-radius: 7px; border: 1px solid #a89070;"
+            "  background: %9; min-width: 32px; border-radius: 7px; border: 1px solid %10;"
             "}"
-            "QTextBrowser QScrollBar::handle:horizontal:hover { background: #b09a78; }"
+            "QTextBrowser QScrollBar::handle:horizontal:hover { background: %10; }"
             "QTextBrowser QScrollBar::add-line:horizontal,"
             "QTextBrowser QScrollBar::sub-line:horizontal { width: 0; background: none; }"
             "QTextBrowser QScrollBar::add-page:horizontal,"
-            "QTextBrowser QScrollBar::sub-page:horizontal { background: #f0e6d0; }"
+            "QTextBrowser QScrollBar::sub-page:horizontal { background: %8; }"
         ).arg(family, QString::number(m_fontSize))
+            .arg(QStringLiteral("#f7f0e0"), QStringLiteral("#2c1810"),
+                 QStringLiteral("#d4c4a8"), QStringLiteral("#e0d0a0"),
+                 QStringLiteral("#2c1810"), QStringLiteral("#f0e6d0"),
+                 QStringLiteral("#c4b090"), QStringLiteral("#a89070"))
     );
     QFont docFont(family, m_fontSize);
     m_textView->setFont(docFont);
     if (m_textView->document())
         m_textView->document()->setDefaultFont(docFont);
+}
+
+void BibleView::applyTheme()
+{
+    const Theme &t = Theme::instance();
+    applyTextStyle();
+
+    if (m_searchEdit) {
+        m_searchEdit->setStyleSheet(QStringLiteral(
+            "QLineEdit {"
+            "  color: %1;"
+            "  background-color: %2;"
+            "  border: 1px solid %3;"
+            "  border-radius: 5px;"
+            "  padding: 4px 8px;"
+            "  selection-background-color: %4;"
+            "  selection-color: %5;"
+            "}")
+            .arg(t.text().name(), t.inputBg().name(), t.border().name(),
+                 t.selection().name(), t.selectionText().name()));
+    }
+    if (auto *hint = m_searchEdit ? m_searchEdit->findChild<QLabel *>(QStringLiteral("searchHint")) : nullptr) {
+        hint->setStyleSheet(QStringLiteral(
+            "QLabel#searchHint { color: %1; background: transparent; padding-left: 8px; font-size: 13px; }")
+            .arg(t.muted().name()));
+    }
+    if (m_activeBanner)
+        setActiveHighlight(m_activeHighlight);
+
+    if (m_textView) {
+        const int keepScroll = m_textView->verticalScrollBar()
+                                   ? m_textView->verticalScrollBar()->value() : 0;
+        const bool prev = m_blockSettingsSave;
+        m_blockSettingsSave = true;
+        loadChapter();
+        m_blockSettingsSave = prev;
+        QTimer::singleShot(0, this, [this, keepScroll]() {
+            if (m_textView && m_textView->verticalScrollBar())
+                m_textView->verticalScrollBar()->setValue(keepScroll);
+            if (m_lupaActiveVerse > 0)
+                markActiveVerseSoft(m_lupaActiveVerse);
+        });
+    }
+    if (m_wordWindow)
+        m_wordWindow->refreshTheme();
 }
 
 namespace {
@@ -4826,8 +4958,8 @@ void BibleView::scrollToSearchMatch(const QString &query, int verse)
 
     QTextEdit::ExtraSelection sel;
     sel.cursor = found;
-    sel.format.setBackground(QColor(255, 226, 138));
-    sel.format.setForeground(QColor(26, 16, 0));
+    sel.format.setBackground(Theme::instance().highlightMark());
+    sel.format.setForeground(Theme::instance().highlightMarkText());
     m_textView->setExtraSelections({sel});
 
     // Курсор без selection — иначе QTextBrowser иногда заливает весь абзац
@@ -5189,35 +5321,10 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
     QTimer::singleShot(0, this, [this, book, chapter, verse, bookName, plain, globalPos]() {
         markActiveVerseSoft(verse);
         QMenu menu(this);
-        // Тёмный стиль как у окна «Фильтр»
+        // Стиль меню по текущей теме
         menu.setWindowFlags(menu.windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
         menu.setAttribute(Qt::WA_TranslucentBackground);
-        menu.setStyleSheet(QStringLiteral(
-            "QMenu {"
-            "  background-color: #2c2620;"
-            "  color: #f0e6d6;"
-            "  border: 1px solid #6a5a48;"
-            "  border-radius: 10px;"
-            "  padding: 6px 4px;"
-            "}"
-            "QMenu::item {"
-            "  background: transparent;"
-            "  color: #f0e6d6;"
-            "  padding: 8px 22px 8px 18px;"
-            "  border-radius: 6px;"
-            "  margin: 2px 6px;"
-            "}"
-            "QMenu::item:selected {"
-            "  background-color: #4a4034;"
-            "  color: #fff8e8;"
-            "}"
-            "QMenu::item:disabled { color: #8a7a68; }"
-            "QMenu::separator {"
-            "  height: 1px;"
-            "  background: #6a5a48;"
-            "  margin: 4px 10px;"
-            "}"
-        ));
+        menu.setStyleSheet(Theme::instance().menuStyleSheet());
         QAction *actCompare = menu.addAction(makeMenuCompareIcon(), QString::fromUtf8("Сравнить переводы"));
         QAction *actParallels = menu.addAction(makeMenuParallelsIcon(), QString::fromUtf8("Параллельные места"));
         QAction *actCopy = menu.addAction(makeMenuCopyIcon(), QString::fromUtf8("Копировать стих"));
@@ -5875,14 +5982,9 @@ void BibleView::onAnchorClicked(const QUrl &url)
             int verse = parts[2].toInt();
 
             QMenu menu(this);
-            menu.setStyleSheet(QStringLiteral(
-                "QMenu { background-color:#2c2620; color:#f0e6d6; border:1px solid #6a5a48; "
-                "border-radius:10px; padding:6px 4px; }"
-                "QMenu::item { background:transparent; color:#f0e6d6; "
-                "padding:8px 22px 8px 18px; border-radius:6px; margin:2px 6px; }"
-                "QMenu::item:selected { background-color:#4a4034; color:#fff8e8; }"
-                "QMenu::item:disabled { color:#8a7a68; }"
-                "QMenu::separator { height:1px; background:#6a5a48; margin:4px 10px; }"));
+            menu.setWindowFlags(menu.windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+            menu.setAttribute(Qt::WA_TranslucentBackground);
+            menu.setStyleSheet(Theme::instance().menuStyleSheet());
             QAction *actCopy = menu.addAction(makeMenuCopyIcon(), QString::fromUtf8("Копировать стих"));
             QAction *actCompare = menu.addAction(makeMenuCompareIcon(), QString::fromUtf8("Сравнить переводы"));
             QAction *actComment = menu.addAction(makeMenuCommentIcon(), QString::fromUtf8("Комментарии и толкования"));
