@@ -6227,26 +6227,51 @@ void BibleView::addHistoryEntry(int book, int chapter, int verse)
         return;
     const QString modName = m_module->name();
     QString bookName = modName;
+    QString bookShort;
     for (const auto &b : m_module->books()) {
         if (b.id == book) {
             // fullName для подсказки; shortName / канон. аббр. — в списке
             bookName = !b.fullName.isEmpty() ? b.fullName
                      : (!b.shortName.isEmpty() ? b.shortName : modName);
+            bookShort = b.shortName;
             break;
         }
     }
-    // формат: module|bookId|chapter|verse|bookName
-    const QString entry = QStringLiteral("%1|%2|%3|%4|%5")
+    const int v = verse > 0 ? verse : 1;
+    // Короткая подпись места: для Библии — «Быт 1:1», для словаря — раздел и статья
+    QString place;
+    if (m_module->isBibleText() || m_module->isCommentary()) {
+        int canon = m_module->canonicalBookNumber(book);
+        QString abbr;
+        if (canon >= 1 && canon <= 66)
+            abbr = Module::bookAbbr(canon);
+        if (abbr.isEmpty() || abbr == QString::number(canon))
+            abbr = !bookShort.isEmpty() ? bookShort : bookName;
+        place = QStringLiteral("%1 %2:%3").arg(abbr).arg(chapter).arg(v);
+    } else {
+        place = bookName;
+        if (v > 1)
+            place += QStringLiteral(" · %1").arg(v);
+    }
+    place.replace(QLatin1Char('|'), QLatin1Char('/'));
+    // формат: module|bookId|chapter|verse|bookName|place
+    const QString entry = QStringLiteral("%1|%2|%3|%4|%5|%6")
                               .arg(modName)
                               .arg(book)
                               .arg(chapter)
-                              .arg(verse > 0 ? verse : 1)
-                              .arg(bookName);
+                              .arg(v)
+                              .arg(bookName)
+                              .arg(place);
 
     QSettings &s = appSettings();
     QStringList list = s.value(QStringLiteral("history/entries")).toStringList();
-    // убрать дубликат того же места
-    list.removeAll(entry);
+    // убрать дубликат того же места (в т.ч. старый формат без подписи места)
+    for (int i = list.size() - 1; i >= 0; --i) {
+        const QStringList pp = list.at(i).split(QLatin1Char('|'));
+        if (pp.size() >= 4 && pp[0] == modName && pp[1].toInt() == book
+            && pp[2].toInt() == chapter && pp[3].toInt() == v)
+            list.removeAt(i);
+    }
     list.prepend(entry);
     while (list.size() > 200)
         list.removeLast();
@@ -6280,6 +6305,16 @@ static QString shortModuleLabel(const QString &fullName)
             return inside;
     }
     const QString n = fullName.toLower();
+    if (n.contains(QString::fromUtf8("симфон")))
+        return QString::fromUtf8("Симфония");
+    if (n.contains(QLatin1String("dictionary")) || n.contains(QString::fromUtf8("словарь"))
+        || n.contains(QString::fromUtf8("словарн")))
+        return QString::fromUtf8("Словарь");
+    if (n.contains(QString::fromUtf8("энциклопед")) || n.contains(QLatin1String("encyclop")))
+        return QString::fromUtf8("Энцикл.");
+    if (n.contains(QLatin1String("comment")) || n.contains(QString::fromUtf8("коммент"))
+        || n.contains(QString::fromUtf8("толкован")))
+        return QString::fromUtf8("Коммент.");
     if (n.contains(QString::fromUtf8("синодальн")))
         return QString::fromUtf8("Син");
     if (n.contains(QString::fromUtf8("винокур")))
@@ -6385,7 +6420,9 @@ void BibleView::refreshHistoryList()
         const int chapter = p[2].toInt();
         const int verse = p[3].toInt();
         const QString bookName = p[4];
-        const QString place = historyPlaceLabel(m_module, book, chapter, verse, bookName);
+        const QString place = (p.size() >= 6 && !p[5].isEmpty())
+            ? p[5]
+            : historyPlaceLabel(m_module, book, chapter, verse, bookName);
         const QString modShort = shortModuleLabel(mod);
         // «Наум 1:1 · НРП» — сначала место, модуль коротко
         const QString label = QString::fromUtf8("%1 · %2").arg(place, modShort);
@@ -6401,6 +6438,14 @@ void BibleView::refreshHistoryList()
     }
 }
 
+void BibleView::recordHistoryPlace()
+{
+    if (!m_module || !m_module->isValid() || m_currentBook <= 0)
+        return;
+    addHistoryEntry(m_currentBook, m_currentChapter,
+                    m_currentVerse > 0 ? m_currentVerse : 1);
+}
+
 void BibleView::onHistoryClicked()
 {
     if (!m_historyList)
@@ -6413,15 +6458,8 @@ void BibleView::onHistoryClicked()
     const int chapter = item->data(Qt::UserRole + 2).toInt();
     const int verse = item->data(Qt::UserRole + 3).toInt();
 
-    // если другой модуль — ищем среди загруженных через менеджер нельзя отсюда;
-    // переходим в текущем модуле, если имя совпадает; иначе всё равно goTo по книге
-    if (m_module && m_module->name() == modName) {
-        goTo(book, chapter, verse);
-        return;
-    }
-    // попробовать найти модуль на диске через путь modules
-    // просто goTo — если книги есть в текущем модуле
-    goTo(book, chapter, verse);
+    // Открыть нужный модуль и место — это делает MainWindow (у него список модулей)
+    emit requestOpenHistory(modName, book, chapter, verse);
 }
 
 void BibleView::onClearHistory()

@@ -51,6 +51,8 @@ public:
     void clearBookmarksForCurrentModule();
     /** Подсветить и прокрутить к найденному слову после goTo(). */
     void highlightSearchHit(const QString &query, int verse);
+    /** Записать текущее место чтения в историю (для словарей, энциклопедий). */
+    void recordHistoryPlace();
 
     // Синхронный скролл: доля 0.0–1.0
     double scrollRatio() const;
@@ -63,6 +65,8 @@ signals:
     void requestAddPanel();
     void requestActivatePanel();
     void requestSearch();
+    /** Открыть запись истории: нужный модуль и место в нём. */
+    void requestOpenHistory(const QString &moduleName, int book, int chapter, int verse);
     /** Открыть ссылку (книга/глава/стих) в синодальном переводе активного окна */
     void requestOpenReference(const QString &bookName, int chapter, int verse);
     void verseChanged(int book, int chapter, int verse);

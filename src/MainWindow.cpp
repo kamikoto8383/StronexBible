@@ -146,6 +146,10 @@ void MainWindow::wireView(BibleView *view)
     connect(view, &BibleView::requestSearch, this, [this, view]() {
         openSearchDialog(view);
     });
+    connect(view, &BibleView::requestOpenHistory, this,
+            [this, view](const QString &moduleName, int book, int chapter, int verse) {
+                openHistoryEntry(view, moduleName, book, chapter, verse);
+            });
     connect(view, &BibleView::requestOpenReference, this, [this, view](const QString &bookName, int chapter, int verse) {
         // Предпочитаем синодальный перевод
         Module *syn = nullptr;
@@ -819,6 +823,51 @@ void MainWindow::openSearchDialog(BibleView *view)
     view->highlightSearchHit(t.query, t.verse);
 }
 
+void MainWindow::openHistoryEntry(BibleView *view, const QString &moduleName,
+                                  int book, int chapter, int verse)
+{
+    if (!view)
+        return;
+    Module *mod = m_moduleManager.moduleByName(moduleName);
+    if (!mod || !mod->isValid()) {
+        if (m_statusLabel)
+            m_statusLabel->setText(QString::fromUtf8("Модуль не найден: %1").arg(moduleName));
+        return;
+    }
+
+    bool hasBook = false;
+    const auto books = mod->books();
+    for (const auto &b : books) {
+        if (b.id == book) {
+            hasBook = true;
+            break;
+        }
+    }
+
+    const bool wasSyncing = m_syncingViews;
+    m_syncingViews = true;
+    if (view->module() != mod)
+        view->setModule(mod);
+    if (hasBook)
+        view->goTo(book, qMax(0, chapter), verse > 0 ? verse : 1);
+    else if (!books.isEmpty())
+        view->goTo(books.first().id, 1, 1);
+    m_syncingViews = wasSyncing;
+
+    QSettings &settings = appSettings();
+    const int idx = indexOfView(view);
+    if (idx >= 0) {
+        const QString key = panelKey(idx);
+        settings.setValue(key + QStringLiteral("/module"), mod->name());
+        settings.setValue(key + QStringLiteral("/book"), view->currentBook());
+        settings.setValue(key + QStringLiteral("/chapter"), view->currentChapter());
+        settings.sync();
+    }
+    setActivePanel(view);
+    if (m_statusLabel)
+        m_statusLabel->setText(QString::fromUtf8("Открыт модуль: %1").arg(mod->name()));
+}
+
 void MainWindow::attachSidePanelFor(BibleView *view)
 {
     if (!m_sideHostLayout)
@@ -1040,6 +1089,9 @@ void MainWindow::openModuleManagerFor(BibleView *view, bool managementMode)
         m_syncingViews = true;
 
         view->setModule(module);
+
+        if (!module->isBibleText())
+            view->recordHistoryPlace();
 
         if (module->isBibleText()) {
             int targetBook = 0;
