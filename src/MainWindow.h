@@ -4,6 +4,7 @@
 #include <QMainWindow>
 #include <QSettings>
 #include <QVector>
+#include <QPointer>
 class QVBoxLayout;
 #include "ModuleManager.h"
 
@@ -15,6 +16,7 @@ class QAction;
 class QActionGroup;
 class BibleView;
 class Module;
+class SearchDialog;
 
 class MainWindow : public QMainWindow
 {
@@ -74,6 +76,7 @@ private:
     void attachSidePanelFor(BibleView *view);
     void openSearchDialog(BibleView *view);
     void openHistoryEntry(BibleView *view, const QString &moduleName, int book, int chapter, int verse);
+    QPointer<SearchDialog> m_searchDialog;
     QVector<BibleView *> m_views;
     int m_panelCount = 2;
 

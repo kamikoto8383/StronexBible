@@ -68,12 +68,15 @@ signals:
     /** Открыть запись истории: нужный модуль и место в нём. */
     void requestOpenHistory(const QString &moduleName, int book, int chapter, int verse);
     /** Открыть ссылку (книга/глава/стих) в синодальном переводе активного окна */
-    void requestOpenReference(const QString &bookName, int chapter, int verse);
+    void requestOpenReference(int canonBook, const QString &bookName, int chapter, int verse);
     void verseChanged(int book, int chapter, int verse);
     void scrollRatioChanged(double ratio);
 
 public slots:
     void goTo(int book, int chapter, int verse = 1);
+    /** Перейти к месту и прокрутить так, чтобы стих был вверху. */
+    void goToVerseAtTop(int book, int chapter, int verse);
+    void scrollVerseToTop(int verse);
     void showWordInfo(const QString &html);
 
 protected:

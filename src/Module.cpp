@@ -2386,7 +2386,8 @@ QVector<CrossRef> Module::lookupCrossRefs(int book, int chapter, int verse)
 
 // Поиск по всем книгам модуля (вся таблица verses, без фильтра по book/chapter)
 
-QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSensitive) const
+QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSensitive,
+                                  bool exactPhrase) const
 {
     QVector<SearchHit> hits;
     if (!openDatabase() || query.trimmed().isEmpty())
@@ -2398,7 +2399,7 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
     if (words.isEmpty())
         return hits;
 
-    const bool isPhrase = words.size() >= 2;
+    const bool isPhrase = words.size() >= 2 || exactPhrase;
 
     auto variantsOf = [caseSensitive](const QString &w) {
         QStringList v;
@@ -2433,7 +2434,7 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
         sql += QStringLiteral(")");
     };
 
-    if (isPhrase) {
+    if (isPhrase && !exactPhrase) {
         // Фраза целиком: несколько регистровых вариантов
         QStringList likeVars = variantsOf(qNorm);
         if (!caseSensitive) {
@@ -2499,7 +2500,7 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
         if (isPhrase) {
             // обязательна целая фраза (слова подряд)
             if (!phraseRe.match(plain).hasMatch()
-                && !plain.contains(qNorm, cs)) {
+                && (exactPhrase || !plain.contains(qNorm, cs))) {
                 continue;
             }
         } else {
@@ -3337,6 +3338,14 @@ static QVector<DictionaryModuleCandidate> dictionaryModuleCandidates()
             const QString type = obj.value(QStringLiteral("type")).toString().toLower();
             if (isInterlinearOrBibleModule(name, type))
                 continue;
+            // Симфонии и конкордансы — это списки мест, а не словарные статьи.
+            // Они очень большие, и поиск по ним сильно тормозит клик по слову.
+            if (name.contains(QString::fromUtf8("симфон"), Qt::CaseInsensitive)
+                || name.contains(QLatin1String("concord"), Qt::CaseInsensitive)
+                || name.contains(QString::fromUtf8("тематическ"), Qt::CaseInsensitive)
+                || name.contains(QString::fromUtf8("синтаксис"), Qt::CaseInsensitive)
+                || type.contains(QLatin1String("concord")))
+                continue;
             const bool dictLike =
                 type.contains(QLatin1String("dict"))
                 || type.contains(QLatin1String("strong"))
@@ -3496,6 +3505,114 @@ static QString dictionaryFormNorm(const QString &in)
         out.append(ch.toLower());
     }
     return out.simplified();
+}
+
+static QString normGreekLemma(const QString &in)
+{
+    const QString nfd = in.normalized(QString::NormalizationForm_D);
+    QString out;
+    for (QChar ch : nfd) {
+        if (ch.category() == QChar::Mark_NonSpacing
+            || ch.category() == QChar::Mark_SpacingCombining)
+            continue;
+        if (ch == QChar(0x03C2))
+            ch = QChar(0x03C3);
+        if (ch.isLetter())
+            out.append(ch.toLower());
+    }
+    return out;
+}
+
+QString Module::lookupStrongByLemma(const QString &word)
+{
+    static QHash<QString, QString> lemmaToStrong;
+    static bool built = false;
+    if (!built) {
+        built = true;
+        const QVector<DictionaryModuleCandidate> cands = dictionaryModuleCandidates();
+        int scanned = 0;
+        for (const DictionaryModuleCandidate &cand : cands) {
+            if (cand.rank > 2 || scanned >= 4)
+                break;
+            const QString dbPath = cand.path + QStringLiteral("/data.sqlite");
+            QSqlDatabase db = keptModuleDb(dbPath, "dict_keep");
+            if (!db.isOpen() || !db.tables().contains(QStringLiteral("dictionary"), Qt::CaseInsensitive))
+                continue;
+            QSqlQuery q(db);
+            if (q.exec(QStringLiteral(
+                    "SELECT topic, lexeme FROM dictionary WHERE lexeme IS NOT NULL"))) {
+                while (q.next()) {
+                    const QString topic = q.value(0).toString().trimmed().toUpper();
+                    if (topic.isEmpty() || (topic[0] != QLatin1Char('G') && topic[0] != QLatin1Char('H')))
+                        continue;
+                    const QString key = normGreekLemma(q.value(1).toString());
+                    if (key.size() >= 2 && !lemmaToStrong.contains(key))
+                        lemmaToStrong.insert(key, topic);
+                }
+            }
+            ++scanned;
+        }
+    }
+    const QString key = normGreekLemma(word);
+    if (key.isEmpty())
+        return {};
+    QString s = lemmaToStrong.value(key);
+    if (!s.isEmpty())
+        return s;
+    // Простая форма без конечной сигмы (λόγος / λόγο)
+    if (key.size() > 2 && key.endsWith(QLatin1Char(0x03C3)))
+        s = lemmaToStrong.value(key.left(key.size() - 1));
+    if (!s.isEmpty())
+        return s;
+
+    // Поиск по таблице словоформ «Симфонии номеров Стронга»
+    // (индекс по form_norm — быстро, находит «τον», «κρινεις» и т.п.)
+    static QString symphonyPath;
+    static bool symphonyTried = false;
+    static QHash<QString, QString> formCache;
+    if (formCache.contains(key))
+        return formCache.value(key);
+    if (!symphonyTried) {
+        symphonyTried = true;
+        for (const QString &root : dictionaryModuleRoots()) {
+            QDir dir(root);
+            if (!dir.exists())
+                continue;
+            for (const QString &folder : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+                const QString path = dir.absoluteFilePath(folder);
+                QFile mf(path + QStringLiteral("/module.json"));
+                if (!mf.exists() || !mf.open(QIODevice::ReadOnly))
+                    continue;
+                const QJsonDocument doc = QJsonDocument::fromJson(mf.readAll());
+                mf.close();
+                const QString name = doc.object().value(QStringLiteral("name")).toString().toLower();
+                if (name.contains(QString::fromUtf8("симфония номеров стронга"))
+                    && QFile::exists(path + QStringLiteral("/data.sqlite"))) {
+                    symphonyPath = path + QStringLiteral("/data.sqlite");
+                    break;
+                }
+            }
+            if (!symphonyPath.isEmpty())
+                break;
+        }
+    }
+    if (!symphonyPath.isEmpty()) {
+        QSqlDatabase db = keptModuleDb(symphonyPath, "dict_keep");
+        if (db.isOpen() && db.tables().contains(QStringLiteral("dictionary_forms"), Qt::CaseInsensitive)) {
+            QSqlQuery q(db);
+            q.prepare(QStringLiteral(
+                "SELECT topic FROM dictionary_forms WHERE form_norm = ? "
+                "AND (topic LIKE 'G%' OR topic LIKE 'H%') "
+                "ORDER BY CAST(substr(topic, 2) AS INTEGER) ASC LIMIT 1"));
+            q.addBindValue(key);
+            if (q.exec() && q.next())
+                s = q.value(0).toString().trimmed().toUpper();
+        }
+    }
+    if (formCache.size() > 500)
+        formCache.clear();
+    formCache.insert(key, s);
+    return s;
 }
 
 static QString dictionaryGlossFromModules(const QString &strongNum)
@@ -3840,11 +3957,22 @@ QString Module::lookupInDictionaries(const QString &topicIn)
                 }
 
                 // 3) старый формат: LIKE по verses — только не для номеров Стронга
+                // и не для греческих/еврейских слов (в русских словарях их нет,
+                // а полный скан таблицы занимает сотни миллисекунд)
                 const bool topicIsStrong = !variants.isEmpty()
                     && (variants.first().startsWith(QLatin1Char('G'), Qt::CaseInsensitive)
                         || variants.first().startsWith(QLatin1Char('H'), Qt::CaseInsensitive)
                         || variants.first().at(0).isDigit());
-                if (result.isEmpty() && !hasDictionary && !topicIsStrong) {
+                bool topicIsOrigLang = false;
+                for (QChar ch : topicIn) {
+                    const uint u = ch.unicode();
+                    if ((u >= 0x0370 && u <= 0x03FF) || (u >= 0x1F00 && u <= 0x1FFF)
+                        || (u >= 0x0590 && u <= 0x05FF)) {
+                        topicIsOrigLang = true;
+                        break;
+                    }
+                }
+                if (result.isEmpty() && !hasDictionary && !topicIsStrong && !topicIsOrigLang) {
                     for (const QString &var : variants) {
                         QSqlQuery q(db);
                         q.prepare(QStringLiteral(

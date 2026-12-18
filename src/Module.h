@@ -75,7 +75,8 @@ public:
     /** Диапазоны абзацев главы по маркерам <pb/> в тексте модуля (пусто, если их нет). */
     QVector<QPair<int, int>> paragraphRanges(int book, int chapter) const;
 
-    QVector<SearchHit> search(const QString &query, int limit = 50, bool caseSensitive = false) const;
+    QVector<SearchHit> search(const QString &query, int limit = 50, bool caseSensitive = false,
+                              bool exactPhrase = false) const;
 
     static bool createTestModule(const QString &targetDir);
     static bool createInterlinearModule(const QString &targetDir);
@@ -91,6 +92,8 @@ public:
     static QString lookupInCommentaries(const QString &word, const QString &strongNum = QString());
     /** Подобрать номер Стронга по форме слова / русской глоссе */
     static QString lookupStrongByWord(const QString &orig, const QString &gloss);
+    /** Быстрый поиск номера Стронга по лемме (без диакритики) в словарях. */
+    static QString lookupStrongByLemma(const QString &word);
     /** Сноска из модулей type=footnotes: book/chapter/verse + marker (1, t, …) */
     static QString lookupFootnote(const QString &bookName, int chapter, int verse, const QString &marker,
                               const QString &preferredModuleName = QString());

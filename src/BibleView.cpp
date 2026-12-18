@@ -2581,13 +2581,17 @@ protected:
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
         const Theme &t = Theme::instance();
-        const bool checked = isChecked();
-        const bool hover = m_hovered || underMouse();
+        const bool checked = isChecked() && isEnabled();
+        const bool hover = (m_hovered || underMouse()) && isEnabled();
 
         QColor bg = t.buttonBg();
         QColor border = t.border();
         QColor ink = t.text();
-        if (checked) {
+        if (!isEnabled()) {
+            bg = t.buttonBg().darker(115);
+            border = t.border().darker(115);
+            ink = t.text().darker(140);
+        } else if (checked) {
             bg = t.accent();
             border = t.accent().darker(125);
             ink = QColor(0x1a, 0x12, 0x0a);
@@ -4263,6 +4267,16 @@ public:
             painter->restore();
             return;
         }
+        // В выпадающем списке показываем полное название книги
+        const QString fullName = index.data(Qt::UserRole + 1).toString();
+        if (!fullName.isEmpty()) {
+            QStyleOptionViewItem opt = option;
+            initStyleOption(&opt, index);
+            opt.text = fullName;
+            QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
+            style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+            return;
+        }
         QStyledItemDelegate::paint(painter, option, index);
     }
 };
@@ -4368,7 +4382,22 @@ void BibleView::setModule(Module *module)
                 ntHeader = true;
             }
         }
-        m_bookCombo->addItem(book.fullName, book.id);
+        // В самом поле — короткое сокращение, полное имя — в списке и подсказке
+        QString display = book.fullName;
+        if (m_module->isBibleText() || m_module->isCommentary()) {
+            const int canon = m_module->canonicalBookNumber(book.id);
+            if (canon >= 1 && canon <= 66) {
+                const QString abbr = Module::bookAbbr(canon);
+                if (!abbr.isEmpty() && abbr != QString::number(canon))
+                    display = abbr;
+            }
+        } else if (!book.shortName.isEmpty() && book.shortName.size() < book.fullName.size()) {
+            display = book.shortName;
+        }
+        m_bookCombo->addItem(display, book.id);
+        const int row = m_bookCombo->count() - 1;
+        m_bookCombo->setItemData(row, book.fullName, Qt::ToolTipRole);
+        m_bookCombo->setItemData(row, book.fullName, Qt::UserRole + 1);
     }
 
     // Только заполняем комбо; на первую книгу НЕ переходим через onBookChanged —
@@ -4415,6 +4444,56 @@ void BibleView::goTo(int book, int chapter, int verse)
     addHistoryEntry(book, chapter, verse > 0 ? verse : 1);
     savePanelState(this);
     setFocus();
+}
+
+void BibleView::goToVerseAtTop(int book, int chapter, int verse)
+{
+    const int v = verse > 0 ? verse : 1;
+    goTo(book, chapter, v);
+    QTimer::singleShot(0, this, [this, v]() { scrollVerseToTop(v); });
+    QTimer::singleShot(80, this, [this, v]() { scrollVerseToTop(v); });
+}
+
+void BibleView::scrollVerseToTop(int verse)
+{
+    if (!m_textView || verse <= 0)
+        return;
+    QTextDocument *doc = m_textView->document();
+    if (!doc)
+        return;
+    const QString anchorName = QStringLiteral("v%1").arg(verse);
+    int pos = -1;
+    for (QTextBlock block = doc->begin(); block.isValid() && pos < 0; block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (!frag.isValid())
+                continue;
+            const QTextCharFormat fmt = frag.charFormat();
+            if (!fmt.isAnchor())
+                continue;
+            for (QString n : fmt.anchorNames()) {
+                if (n.startsWith(QLatin1Char('#')))
+                    n = n.mid(1);
+                if (n == anchorName) {
+                    pos = frag.position();
+                    break;
+                }
+            }
+            if (pos >= 0)
+                break;
+        }
+    }
+    if (pos < 0) {
+        m_textView->scrollToAnchor(anchorName);
+        return;
+    }
+    QTextCursor c(doc);
+    c.setPosition(pos);
+    QScrollBar *sb = m_textView->verticalScrollBar();
+    if (!sb)
+        return;
+    const QRect r = m_textView->cursorRect(c);
+    sb->setValue(qBound(sb->minimum(), sb->value() + r.top() - 6, sb->maximum()));
 }
 
 void BibleView::onBookChanged(int index)
@@ -4509,7 +4588,12 @@ void BibleView::reloadChapterPreservingScroll()
 void BibleView::updateFeatureButtons(bool strong, bool greek, bool paragraphs, bool lupa)
 {
     if (m_strongBtn) m_strongBtn->setEnabled(strong);
-    if (m_greekBtn) m_greekBtn->setEnabled(greek);
+    if (m_greekBtn) {
+        m_greekBtn->setEnabled(greek);
+        m_greekBtn->setToolTip(greek
+            ? QString::fromUtf8("Σ — греческий (и исходный) текст в подстрочниках: показать / скрыть")
+            : QString::fromUtf8("В этом модуле нет греческого подстрочника"));
+    }
     if (m_paraBtn) m_paraBtn->setEnabled(paragraphs);
     if (m_lupaBtn) m_lupaBtn->setEnabled(lupa);
 }
@@ -4539,6 +4623,7 @@ void BibleView::onToggleGreekText(bool on)
     }
     appSettings().setValue(QStringLiteral("ui/showGreekText"), on);
     appSettings().sync();
+    QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     reloadChapterPreservingScroll();
 }
 
@@ -4698,6 +4783,13 @@ void BibleView::loadChapter()
 {
 
     if (!m_module || !m_textView) return;
+    if (m_bookCombo) {
+        const int cur = m_bookCombo->currentIndex();
+        const QString full = cur >= 0
+            ? m_bookCombo->itemData(cur, Qt::UserRole + 1).toString()
+            : QString();
+        m_bookCombo->setToolTip(full.isEmpty() ? QString::fromUtf8("Книга") : full);
+    }
     int index = m_bookCombo->currentIndex();
     if (index < 0) {
         setBrowserHtml(m_textView, QString::fromUtf8("<p style='color:#666'>Выберите книгу.</p>"));
@@ -5565,8 +5657,10 @@ void BibleView::onAnchorClicked(const QUrl &url)
             || url.toString().startsWith(QLatin1String("synref:"), Qt::CaseInsensitive)) {
             QString book;
             int ch = 0, v1 = 0, v2 = 0;
-            if (parseBibleRefUrl(url, &book, &ch, &v1, &v2))
-                showWordInfo(htmlSynodalOnly(book, ch, v1, v2));
+            if (parseBibleRefUrl(url, &book, &ch, &v1, &v2)) {
+                const int canon = canonicalBookNumber(book);
+                emit requestOpenReference(canon, book, ch, v1 > 0 ? v1 : 1);
+            }
             return;
         }
     }
@@ -5650,8 +5744,10 @@ void BibleView::onAnchorClicked(const QUrl &url)
             || url.toString().startsWith(QLatin1String("synref:"), Qt::CaseInsensitive)) {
             QString book;
             int ch = 0, v1 = 0, v2 = 0;
-            if (parseBibleRefUrl(url, &book, &ch, &v1, &v2))
-                showWordInfo(htmlSynodalOnly(book, ch, v1, v2));
+            if (parseBibleRefUrl(url, &book, &ch, &v1, &v2)) {
+                const int canon = canonicalBookNumber(book);
+                emit requestOpenReference(canon, book, ch, v1 > 0 ? v1 : 1);
+            }
             return;
         }
     }
@@ -6061,11 +6157,26 @@ void BibleView::onAnchorClicked(const QUrl &url)
     const QString meaningCopy = meaning;
     QPointer<BibleView> self(this);
 
+    // Окно справки показываем сразу, чтобы клик давал отклик
+    {
+        QString label = wordCopy.trimmed();
+        if (label.isEmpty())
+            label = strongCopy.trimmed();
+        QString loading = QString::fromUtf8("<p style='color:#666'>Идёт поиск…</p>");
+        if (!label.isEmpty())
+            loading = QString::fromUtf8("<p style='color:#666'>Идёт поиск: <b>%1</b>…</p>")
+                          .arg(label.toHtmlEscaped());
+        showWordInfo(loading);
+    }
+
     QThread *worker = QThread::create([self, wordCopy, strongCopy, meaningCopy]() {
         QString html;
         QString strongNorm = strongCopy.trimmed().toUpper();
         if (!strongNorm.isEmpty() && strongNorm.at(0).isDigit())
             strongNorm.prepend(QLatin1Char('G'));
+        // Нет номера Стронга — быстро ищем его по греческой лемме
+        if (strongNorm.isEmpty() && !wordCopy.trimmed().isEmpty())
+            strongNorm = Module::lookupStrongByLemma(wordCopy);
 
         auto relevant = [&](const QString &article) -> bool {
             if (article.isEmpty())
@@ -6101,12 +6212,15 @@ void BibleView::onAnchorClicked(const QUrl &url)
             const QString article = Module::lookupStrongArticle(strongNorm);
             if (relevant(article))
                 html = article;
-            const QString fromDicts = Module::lookupInDictionaries(strongNorm);
-            if (relevant(fromDicts)) {
-                if (!html.isEmpty())
-                    html += QStringLiteral(
-                        "<div style=\"margin:16px 0;border-top:2px solid #c4b090;\"></div>");
-                html += fromDicts;
+            // lookupStrongArticle уже включает статьи из словарей — не дублируем
+            if (!html.contains(QLatin1String("dict-hero"))) {
+                const QString fromDicts = Module::lookupInDictionaries(strongNorm);
+                if (relevant(fromDicts)) {
+                    if (!html.isEmpty())
+                        html += QStringLiteral(
+                            "<div style=\"margin:16px 0;border-top:2px solid #c4b090;\"></div>");
+                    html += fromDicts;
+                }
             }
         }
 
@@ -6116,11 +6230,24 @@ void BibleView::onAnchorClicked(const QUrl &url)
                 html = byWord;
         }
 
-        // Ключи только если словари пусты; отсекаем явно чужой номер
+        // Ключи только если словари пусты; отсекаем явно чужой номер.
+        // Для греческого/еврейского слова без номера Стронга полный поиск
+        // по толкованиям слишком долгий — пропускаем его.
         if (html.isEmpty() && (!strongNorm.isEmpty() || !wordCopy.isEmpty())) {
-            const QString keys = Module::lookupInCommentaries(wordCopy, strongNorm);
-            if (relevant(keys))
-                html = keys;
+            bool origLang = false;
+            for (QChar ch : wordCopy) {
+                const uint u = ch.unicode();
+                if ((u >= 0x0370 && u <= 0x03FF) || (u >= 0x1F00 && u <= 0x1FFF)
+                    || (u >= 0x0590 && u <= 0x05FF)) {
+                    origLang = true;
+                    break;
+                }
+            }
+            if (!(strongNorm.isEmpty() && origLang)) {
+                const QString keys = Module::lookupInCommentaries(wordCopy, strongNorm);
+                if (relevant(keys))
+                    html = keys;
+            }
         }
 
         if (html.isEmpty()) {

@@ -150,7 +150,7 @@ void MainWindow::wireView(BibleView *view)
             [this, view](const QString &moduleName, int book, int chapter, int verse) {
                 openHistoryEntry(view, moduleName, book, chapter, verse);
             });
-    connect(view, &BibleView::requestOpenReference, this, [this, view](const QString &bookName, int chapter, int verse) {
+    connect(view, &BibleView::requestOpenReference, this, [this, view](int canonBook, const QString &bookName, int chapter, int verse) {
         // Предпочитаем синодальный перевод
         Module *syn = nullptr;
         Module *anyBible = nullptr;
@@ -176,14 +176,23 @@ void MainWindow::wireView(BibleView *view)
         if (view->module() != target)
             view->setModule(target);
         int bookId = -1;
-        for (const auto &bi : target->books()) {
-            const QString a = bi.fullName.toLower().simplified();
-            const QString b = bookName.toLower().simplified();
-            if (a == b || bi.shortName.toLower().simplified() == b
-                || a.contains(b) || b.contains(a)) {
-                // более строго через совпадение канонических имён
-                bookId = bi.id;
-                break;
+        if (canonBook > 0) {
+            for (const auto &bi : target->books()) {
+                if (target->canonicalBookNumber(bi.id) == canonBook) {
+                    bookId = bi.id;
+                    break;
+                }
+            }
+        }
+        if (bookId < 0) {
+            for (const auto &bi : target->books()) {
+                const QString a = bi.fullName.toLower().simplified();
+                const QString b = bookName.toLower().simplified();
+                if (a == b || bi.shortName.toLower().simplified() == b
+                    || a.contains(b) || b.contains(a)) {
+                    bookId = bi.id;
+                    break;
+                }
             }
         }
         // Перебор через findBookIdMatching с временным источником
@@ -198,7 +207,7 @@ void MainWindow::wireView(BibleView *view)
             }
         }
         if (bookId > 0)
-            view->goTo(bookId, chapter, verse > 0 ? verse : 1);
+            view->goToVerseAtTop(bookId, chapter, verse > 0 ? verse : 1);
         view->raise();
         view->setFocus();
     });
@@ -811,16 +820,33 @@ void MainWindow::openSearchDialog(BibleView *view)
 {
     if (!view)
         return;
-    SearchDialog dlg(&m_moduleManager, view->module(), this);
-    if (dlg.exec() != QDialog::Accepted)
-        return;
-    const SearchTarget t = dlg.selectedTarget();
-    if (!t.module || !t.module->isValid())
-        return;
-    if (view->module() != t.module)
-        view->setModule(t.module);
-    view->goTo(t.book, t.chapter, t.verse);
-    view->highlightSearchHit(t.query, t.verse);
+    if (!m_searchDialog) {
+        m_searchDialog = new SearchDialog(&m_moduleManager, view->module(), this);
+        m_searchDialog->setAttribute(Qt::WA_DeleteOnClose);
+        QPointer<BibleView> targetView(view);
+        connect(m_searchDialog, &SearchDialog::navigateRequested, this,
+                [this, targetView](const SearchTarget &t) {
+                    if (!targetView || !t.module || !t.module->isValid())
+                        return;
+                    if (targetView->module() != t.module)
+                        targetView->setModule(t.module);
+                    if (t.query.isEmpty())
+                        targetView->goToVerseAtTop(t.book, t.chapter, t.verse);
+                    else {
+                        targetView->goTo(t.book, t.chapter, t.verse);
+                        targetView->highlightSearchHit(t.query, t.verse);
+                    }
+                    raise();
+                    activateWindow();
+                });
+    } else {
+        m_searchDialog->setCurrentModule(view->module());
+    }
+    m_searchDialog->show();
+    m_searchDialog->setWindowState((m_searchDialog->windowState() & ~Qt::WindowMinimized)
+                                   | Qt::WindowActive);
+    m_searchDialog->raise();
+    m_searchDialog->activateWindow();
 }
 
 void MainWindow::openHistoryEntry(BibleView *view, const QString &moduleName,
@@ -849,7 +875,7 @@ void MainWindow::openHistoryEntry(BibleView *view, const QString &moduleName,
     if (view->module() != mod)
         view->setModule(mod);
     if (hasBook)
-        view->goTo(book, qMax(0, chapter), verse > 0 ? verse : 1);
+        view->goToVerseAtTop(book, qMax(0, chapter), verse > 0 ? verse : 1);
     else if (!books.isEmpty())
         view->goTo(books.first().id, 1, 1);
     m_syncingViews = wasSyncing;
