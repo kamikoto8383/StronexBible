@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(StronexBible VERSION 1.8.0 LANGUAGES CXX)
+project(StronexBible VERSION 1.9.2 LANGUAGES CXX)
 # Executable binary remains "bibleapp" for deb path compatibility (/usr/share/bibleapp)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -19,6 +19,7 @@ set(SOURCES
     src/Converter.cpp
     src/BibleView.cpp
     src/ModuleManagerDialog.cpp
+    src/SearchDialog.cpp
     src/Theme.cpp
 )
 
@@ -30,6 +31,7 @@ set(HEADERS
     src/Converter.h
     src/BibleView.h
     src/ModuleManagerDialog.h
+    src/SearchDialog.h
     src/Theme.h
 )
 

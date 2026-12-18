@@ -1670,6 +1670,76 @@ static QString sanitizeDictionaryHtml(QString html)
         QStringLiteral("<img\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
     html.replace(reImg, QString());
 
+    // Плавающие блоки MyBible в QTextBrowser дают огромные пустые промежутки.
+    // Убираем float и лишнюю обёртку <p>, чтобы текст шёл плотно и аккуратно.
+    html.replace(QStringLiteral("float:left;"), QString());
+    html.replace(QStringLiteral("float:right;"), QString());
+    html.replace(QStringLiteral("float:left"), QString());
+    html.replace(QStringLiteral("float:right"), QString());
+
+    // Фоны у блочных элементов на текстуре пергамента дают белые полосы:
+    // Qt рисует фон только у отдельных строк, а промежутки остаются пустыми.
+    {
+        static const QRegularExpression reBlockTag(
+            QStringLiteral("<(div|p|table|thead|tbody|tfoot|tr|td|th|blockquote|li|ul|ol|center)\\b([^>]*)>"),
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression reStyleAttr(
+            QStringLiteral("style\\s*=\\s*(['\"])(.*?)\\1"),
+            QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+        static const QRegularExpression reBg(
+            QStringLiteral("background(?:-color)?\\s*:\\s*[^;]+;?"),
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression reBgAttr(
+            QStringLiteral("\\s*bgcolor\\s*=\\s*(['\"])[^'\"]*\\1"),
+            QRegularExpression::CaseInsensitiveOption);
+        QString out;
+        int pos = 0;
+        auto it = reBlockTag.globalMatch(html);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            out += html.mid(pos, int(m.capturedStart()) - pos);
+            const QString tag = m.captured(1);
+            QString attrs = m.captured(2);
+            attrs.replace(reBgAttr, QString());
+            const auto sm = reStyleAttr.match(attrs);
+            if (sm.hasMatch()) {
+                QString val = sm.captured(2);
+                val.replace(reBg, QString());
+                val = val.trimmed();
+                const QString repl = val.isEmpty()
+                    ? QString()
+                    : QStringLiteral("style=%1%2%1").arg(sm.captured(1), val);
+                attrs.replace(int(sm.capturedStart()), int(sm.capturedLength()), repl);
+            }
+            out += QStringLiteral("<%1%2>").arg(tag, attrs);
+            pos = int(m.capturedEnd());
+        }
+        out += html.mid(pos);
+        html = out;
+    }
+    // Лавандовые плашки модулей → тёплые, под пергамент
+    html.replace(QStringLiteral("#ede7f6"), QStringLiteral("#f1ddb4"));
+    html.replace(QStringLiteral("#f3e5f5"), QStringLiteral("#f1ddb4"));
+
+    // <br> сразу после блока давал пустую строку-провал
+    static const QRegularExpression reBlockBr(
+        QStringLiteral("(</(?:div|p|tr|li|blockquote)>)\\s*<br\\s*/?>"),
+        QRegularExpression::CaseInsensitiveOption);
+    html.replace(reBlockBr, QStringLiteral("\\1"));
+    // <br> перед блочным тегом тоже давал лишнюю пустую строку
+    static const QRegularExpression reBrBeforeBlock(
+        QStringLiteral("<br\\s*/?>\\s*(?=<(?:div|p|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|blockquote|center|hr)\\b)"),
+        QRegularExpression::CaseInsensitiveOption);
+    html.replace(reBrBeforeBlock, QString());
+    static const QRegularExpression reLtrPOpen(
+        QStringLiteral("<p\\b[^>]*dir\\s*=\\s*['\"]ltr['\"][^>]*>"),
+        QRegularExpression::CaseInsensitiveOption);
+    html.replace(reLtrPOpen, QStringLiteral("<div>"));
+    html.replace(QRegularExpression(QStringLiteral("</p\\s*>"), QRegularExpression::CaseInsensitiveOption),
+                 QStringLiteral("</div>"));
+    // Нет глифа ⚿ в шрифтах — заменяем на простой ромб.
+    html.replace(QString::fromUtf8("⚿"), QString::fromUtf8("◆"));
+
     // Убираем html/body-обёртки, оставляя содержимое
     static const QRegularExpression reWrapper(
         QStringLiteral("</?(?:html|body)\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
@@ -1688,6 +1758,26 @@ static QString sanitizeDictionaryHtml(QString html)
     html.replace(reAnchor, QStringLiteral("<a style=\"color:#6b3a1a;text-decoration:underline;\""));
 
     html.replace(QChar(0x00A0), QLatin1Char(' '));
+    html.replace(QRegularExpression(QStringLiteral("\\s+style\\s*=\\s*(['\"])\\s*\\1")), QString());
+    return html.trimmed();
+}
+
+// Qt вставляет пустые строки, когда блочные <div> чередуются с текстом.
+// В статьях словаря заменяем <div> на обычные переносы строк.
+static QString flattenDictionaryDivs(QString html)
+{
+    static const QRegularExpression reOpen(
+        QStringLiteral("<div\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression reClose(
+        QStringLiteral("</div\\s*>"), QRegularExpression::CaseInsensitiveOption);
+    html.remove(reOpen);
+    html.replace(reClose, QStringLiteral("<br/>"));
+    static const QRegularExpression reMultiBr(
+        QStringLiteral("(?:<br\\s*/?>\\s*){2,}"), QRegularExpression::CaseInsensitiveOption);
+    html.replace(reMultiBr, QStringLiteral("<br/>"));
+    static const QRegularExpression reTrailBr(
+        QStringLiteral("(?:\\s*<br\\s*/?>)+\\s*$"), QRegularExpression::CaseInsensitiveOption);
+    html.remove(reTrailBr);
     return html.trimmed();
 }
 
@@ -1768,7 +1858,7 @@ QString Module::getChapterText(int book, int chapter, const QString &highlightQu
             QString article = query.value(1).toString();
             if (article.trimmed().isEmpty())
                 continue;
-            article = sanitizeDictionaryHtml(article);
+            article = flattenDictionaryDivs(sanitizeDictionaryHtml(article));
             out += QStringLiteral("<div id='v%1' style='margin:0 0 1.1em 0;'>%2</div>")
                        .arg(v).arg(article);
         }
@@ -2296,7 +2386,7 @@ QVector<CrossRef> Module::lookupCrossRefs(int book, int chapter, int verse)
 
 // Поиск по всем книгам модуля (вся таблица verses, без фильтра по book/chapter)
 
-QVector<SearchHit> Module::search(const QString &query, int limit) const
+QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSensitive) const
 {
     QVector<SearchHit> hits;
     if (!openDatabase() || query.trimmed().isEmpty())
@@ -2310,13 +2400,15 @@ QVector<SearchHit> Module::search(const QString &query, int limit) const
 
     const bool isPhrase = words.size() >= 2;
 
-    auto variantsOf = [](const QString &w) {
+    auto variantsOf = [caseSensitive](const QString &w) {
         QStringList v;
         v << w;
-        v << w.toLower();
-        v << w.toUpper();
-        if (w.size() >= 1)
-            v << (w.left(1).toUpper() + w.mid(1).toLower());
+        if (!caseSensitive) {
+            v << w.toLower();
+            v << w.toUpper();
+            if (w.size() >= 1)
+                v << (w.left(1).toUpper() + w.mid(1).toLower());
+        }
         v.removeDuplicates();
         return v;
     };
@@ -2324,43 +2416,52 @@ QVector<SearchHit> Module::search(const QString &query, int limit) const
     QString sql = QStringLiteral("SELECT book, chapter, verse, text FROM verses WHERE 1=1");
     QVariantList binds;
 
+    // Условие «в тексте есть слово/фраза» с учётом выбранного режима регистра
+    auto appendCond = [&](const QString &w) {
+        const QStringList vars = variantsOf(w);
+        sql += QStringLiteral("(");
+        for (int i = 0; i < vars.size(); ++i) {
+            if (i) sql += QStringLiteral(" OR ");
+            if (caseSensitive) {
+                sql += QStringLiteral("instr(text, ?) > 0");
+                binds << vars[i];
+            } else {
+                sql += QStringLiteral("text LIKE ?");
+                binds << (QStringLiteral("%") + vars[i] + QStringLiteral("%"));
+            }
+        }
+        sql += QStringLiteral(")");
+    };
+
     if (isPhrase) {
         // Фраза целиком: несколько регистровых вариантов
-        const QStringList phraseVars = variantsOf(qNorm);
-        // также вариант только lower для кириллицы
-        QStringList likeVars = phraseVars;
-        likeVars << qNorm.toLower();
-        likeVars.removeDuplicates();
+        QStringList likeVars = variantsOf(qNorm);
+        if (!caseSensitive) {
+            likeVars << qNorm.toLower();
+            likeVars.removeDuplicates();
+        }
         sql += QStringLiteral(" AND (");
         for (int i = 0; i < likeVars.size(); ++i) {
             if (i) sql += QStringLiteral(" OR ");
-            sql += QStringLiteral("text LIKE ?");
-            binds << (QStringLiteral("%") + likeVars[i] + QStringLiteral("%"));
+            if (caseSensitive) {
+                sql += QStringLiteral("instr(text, ?) > 0");
+                binds << likeVars[i];
+            } else {
+                sql += QStringLiteral("text LIKE ?");
+                binds << (QStringLiteral("%") + likeVars[i] + QStringLiteral("%"));
+            }
         }
         // запасной путь: все слова есть (если регистр/пробелы мешают LIKE фразы)
         sql += QStringLiteral(" OR (");
         for (int wi = 0; wi < words.size(); ++wi) {
             if (wi) sql += QStringLiteral(" AND ");
-            sql += QStringLiteral("(");
-            const QStringList vars = variantsOf(words[wi]);
-            for (int i = 0; i < vars.size(); ++i) {
-                if (i) sql += QStringLiteral(" OR ");
-                sql += QStringLiteral("text LIKE ?");
-                binds << (QStringLiteral("%") + vars[i] + QStringLiteral("%"));
-            }
-            sql += QStringLiteral(")");
+            appendCond(words[wi]);
         }
         sql += QStringLiteral("))");
     } else {
         for (const QString &w : words) {
-            const QStringList vars = variantsOf(w);
-            sql += QStringLiteral(" AND (");
-            for (int i = 0; i < vars.size(); ++i) {
-                if (i) sql += QStringLiteral(" OR ");
-                sql += QStringLiteral("text LIKE ?");
-                binds << (QStringLiteral("%") + vars[i] + QStringLiteral("%"));
-            }
-            sql += QStringLiteral(")");
+            sql += QStringLiteral(" AND ");
+            appendCond(w);
         }
     }
 
@@ -2383,7 +2484,8 @@ QVector<SearchHit> Module::search(const QString &query, int limit) const
         for (const QString &w : words)
             esc << QRegularExpression::escape(w);
         phraseRe.setPattern(esc.join(QStringLiteral("\\s+")));
-        phraseRe.setPatternOptions(QRegularExpression::CaseInsensitiveOption);
+        if (!caseSensitive)
+            phraseRe.setPatternOptions(QRegularExpression::CaseInsensitiveOption);
     }
 
     while (q.next()) {
@@ -2393,16 +2495,17 @@ QVector<SearchHit> Module::search(const QString &query, int limit) const
         plain.replace(QChar(0x00A0), QLatin1Char(' '));
         plain = plain.simplified();
 
+        const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
         if (isPhrase) {
             // обязательна целая фраза (слова подряд)
             if (!phraseRe.match(plain).hasMatch()
-                && !plain.contains(qNorm, Qt::CaseInsensitive)) {
+                && !plain.contains(qNorm, cs)) {
                 continue;
             }
         } else {
             bool ok = true;
             for (const QString &w : words) {
-                if (!plain.contains(w, Qt::CaseInsensitive)) {
+                if (!plain.contains(w, cs)) {
                     ok = false;
                     break;
                 }
@@ -2419,7 +2522,7 @@ QVector<SearchHit> Module::search(const QString &query, int limit) const
 
         // сниппет вокруг фразы
         QString snip = plain;
-        int pos = plain.indexOf(qNorm, 0, Qt::CaseInsensitive);
+        int pos = plain.indexOf(qNorm, 0, caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive);
         if (pos < 0 && isPhrase) {
             auto m = phraseRe.match(plain);
             if (m.hasMatch())
@@ -3547,13 +3650,13 @@ QString Module::lookupInDictionaries(const QString &topicIn)
 
                 auto makeHeader = [&](const QString &topic) {
                     QString h = QStringLiteral(
-                        "<div style=\"margin-bottom:8px;\">"
-                        "<span style=\"font-size:16px;font-weight:700;color:#6b2c0d;\">%1</span>")
+                        "<div class='dict-hero'><div class='dict-hero-top'>"
+                        "<span class='dict-strong'>%1</span>")
                                     .arg(topic.toHtmlEscaped());
                     if (!cand.name.isEmpty())
-                        h += QStringLiteral(" <span style=\"color:#8a7a68;font-size:12px;\">· %1</span>")
+                        h += QStringLiteral("&nbsp;<span class='dict-module'>%1</span>")
                                  .arg(cand.name.toHtmlEscaped());
-                    h += QStringLiteral("</div>");
+                    h += QStringLiteral("</div></div>");
                     return h;
                 };
 
@@ -3589,7 +3692,13 @@ QString Module::lookupInDictionaries(const QString &topicIn)
                                 shortDef = q2.value(1).toString();
                             }
                         }
-                        QString html = sanitizeDictionaryHtml(raw);
+                        QString html = flattenDictionaryDivs(sanitizeDictionaryHtml(raw));
+                        if (!html.isEmpty() && !lexeme.isEmpty()) {
+                            // Лексема уже есть в шапке — убираем её повтор в начале статьи
+                            const int lx = html.indexOf(lexeme);
+                            if (lx >= 0 && lx < 400)
+                                html.remove(lx, lexeme.size());
+                        }
                         if (html.isEmpty()) {
                             const QString sd = shortDef.trimmed();
                             if (!sd.isEmpty())
@@ -3597,20 +3706,29 @@ QString Module::lookupInDictionaries(const QString &topicIn)
                         }
                         if (html.isEmpty())
                             return {};
-                        QString out = makeHeader(topic);
-                        // Лексема, транслитерация, произношение — как задумано в MyBible
-                        QStringList extra;
+                        // Шапка статьи: номер/тема, словарь, лексема, формы.
+                        QString hero = QStringLiteral(
+                            "<div class='dict-hero'><div class='dict-hero-top'>"
+                            "<span class='dict-strong'>%1</span>")
+                            .arg(topic.toHtmlEscaped());
+                        if (!cand.name.isEmpty())
+                            hero += QStringLiteral("&nbsp;<span class='dict-module'>%1</span>")
+                                        .arg(cand.name.toHtmlEscaped());
+                        hero += QStringLiteral("</div>");
                         if (!lexeme.isEmpty())
-                            extra << QStringLiteral("<span style=\"font-size:15px;color:#1565c0;\">%1</span>")
-                                         .arg(lexeme.toHtmlEscaped());
+                            hero += QStringLiteral("<div class='dict-lemma'>%1</div>")
+                                        .arg(lexeme.toHtmlEscaped());
+                        QStringList forms;
                         if (!translit.isEmpty())
-                            extra << QStringLiteral("<i>%1</i>").arg(translit.toHtmlEscaped());
+                            forms << QStringLiteral("<i>%1</i>").arg(translit.toHtmlEscaped());
                         if (!pron.isEmpty())
-                            extra << QStringLiteral("[%1]").arg(pron.toHtmlEscaped());
-                        if (!extra.isEmpty())
-                            out += QStringLiteral("<div style=\"margin:-4px 0 8px 0;color:#6a5a40;\">%1</div>")
-                                       .arg(extra.join(QStringLiteral(" · ")));
-                        out += QStringLiteral("<div style=\"line-height:1.5;\">%1</div>").arg(html);
+                            forms << QStringLiteral("[%1]").arg(pron.toHtmlEscaped());
+                        if (!forms.isEmpty())
+                            hero += QStringLiteral("<div class='dict-forms'>%1</div>")
+                                        .arg(forms.join(QStringLiteral(" · ")));
+                        hero += QStringLiteral("</div>");
+                        QString out = hero;
+                        out += QStringLiteral("<div class='article-body'>%1</div>").arg(html);
                         out += dictionaryCognatesHtml(db, topic);
                         return out;
                     };
@@ -3693,15 +3811,24 @@ QString Module::lookupInDictionaries(const QString &topicIn)
                         q.addBindValue(var);
                         if (!q.exec() || !q.next())
                             continue;
-                        const QString num = q.value(0).toString();
+                                                const QString num = q.value(0).toString();
                         const QString lemma = q.value(1).toString();
                         const QString ru = q.value(2).toString().trimmed();
                         const QString en = q.value(3).toString().trimmed();
-                        result = makeHeader(num);
-                        result += QStringLiteral("<div style=\"line-height:1.5;\">");
+
+                        result = QStringLiteral(
+                            "<div class='dict-hero'><div class='dict-hero-top'>"
+                            "<span class='dict-strong'>%1</span>")
+                            .arg(num.toHtmlEscaped());
+                        if (!cand.name.isEmpty())
+                            result += QStringLiteral("&nbsp;<span class='dict-module'>%1</span>")
+                                          .arg(cand.name.toHtmlEscaped());
+                        result += QStringLiteral("</div>");
                         if (!lemma.isEmpty())
-                            result += QStringLiteral("<div style=\"font-size:16px;color:#1565c0;\">%1</div>")
+                            result += QStringLiteral("<div class='dict-lemma'>%1</div>")
                                           .arg(lemma.toHtmlEscaped());
+                        result += QStringLiteral("</div>");
+                        result += QStringLiteral("<div class='article-body'>");
                         const QString body = !ru.isEmpty() ? ru : en;
                         if (!body.isEmpty())
                             result += QStringLiteral("<div>%1</div>")

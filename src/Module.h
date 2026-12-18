@@ -75,7 +75,7 @@ public:
     /** Диапазоны абзацев главы по маркерам <pb/> в тексте модуля (пусто, если их нет). */
     QVector<QPair<int, int>> paragraphRanges(int book, int chapter) const;
 
-    QVector<SearchHit> search(const QString &query, int limit = 50) const;
+    QVector<SearchHit> search(const QString &query, int limit = 50, bool caseSensitive = false) const;
 
     static bool createTestModule(const QString &targetDir);
     static bool createInterlinearModule(const QString &targetDir);

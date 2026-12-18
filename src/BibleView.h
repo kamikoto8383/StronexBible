@@ -2,6 +2,7 @@
 #define BIBLEVIEW_H
 
 #include <QWidget>
+#include <QStringList>
 class QHBoxLayout;
 class QResizeEvent;
 #include "Module.h"
@@ -44,6 +45,12 @@ public:
     QWidget *sidePanelWidget() const { return m_sidePanel; }
     /** Перекрасить панель под текущую тему (светлую / тёмную). */
     void applyTheme();
+    /** Закладки текущего модуля (меню «Закладки»). Формат: book|chapter|label|snippet */
+    QStringList bookmarkEntries() const;
+    void activateBookmark(int index);
+    void clearBookmarksForCurrentModule();
+    /** Подсветить и прокрутить к найденному слову после goTo(). */
+    void highlightSearchHit(const QString &query, int verse);
 
     // Синхронный скролл: доля 0.0–1.0
     double scrollRatio() const;
@@ -55,6 +62,7 @@ signals:
     void requestClosePanel();
     void requestAddPanel();
     void requestActivatePanel();
+    void requestSearch();
     /** Открыть ссылку (книга/глава/стих) в синодальном переводе активного окна */
     void requestOpenReference(const QString &bookName, int chapter, int verse);
     void verseChanged(int book, int chapter, int verse);
@@ -79,9 +87,6 @@ private slots:
     void refillVerseCombo(int selectVerse = 1);
     void fillChapterCombo(int book, int selectChapter);
     void fillVerseCombo(int book, int chapter, int selectVerse);
-    void onSearch();
-    void onSearchResultClicked();
-    void onClearSearchResults();
     void onFontBigger();
     void onFontSmaller();
     void populateFontCombo();
@@ -97,9 +102,6 @@ private slots:
     void markActiveVerseSoft(int verse);
     void clearLupaMark();
     void clearSearchHighlight(bool reloadChapter = false);
-    void onBookmarkClicked();
-    void onRemoveBookmark();
-    void onClearBookmarks();
     void onHistoryClicked();
     void onClearHistory();
     void onAnchorClicked(const QUrl &url);
@@ -112,12 +114,11 @@ private slots:
 
 private:
     void loadChapter();
+    void reloadChapterPreservingScroll();
+    void updateFeatureButtons(bool strong, bool greek, bool paragraphs, bool lupa);
     static QString highlightTerms(const QString &escapedText, const QString &query);
     void applyTextStyle();
     void showParallelsForVerse(int book, int chapter, int verse);
-    void loadBookmarks();
-    void saveBookmarks();
-    void refreshBookmarkList();
     QString bookmarkKey() const;
     void addHistoryEntry(int book, int chapter, int verse);
     void loadHistory();
@@ -167,13 +168,10 @@ private:
     QPushButton *m_greekBtn = nullptr;
     QPushButton *m_paraBtn = nullptr;
     QPushButton *m_lupaBtn = nullptr;
-    QLineEdit *m_searchEdit = nullptr;
-    QListWidget *m_searchResults = nullptr;
-    QListWidget *m_bookmarkList = nullptr;
+    QPushButton *m_searchBtn = nullptr;
     QListWidget *m_historyList = nullptr;
     QLabel *m_fontLabel = nullptr;
     QFontComboBox *m_fontCombo = nullptr;
-    QTabWidget *m_sideTabs = nullptr;
     QWidget *m_sidePanel = nullptr;
     WordInfoWindow *m_wordWindow = nullptr;
 };

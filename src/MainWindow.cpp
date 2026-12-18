@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 #include "BibleView.h"
 #include "ModuleManagerDialog.h"
+#include "SearchDialog.h"
 #include "Theme.h"
 
 #include <QVBoxLayout>
@@ -141,6 +142,9 @@ void MainWindow::wireView(BibleView *view)
     });
     connect(view, &BibleView::requestActivatePanel, this, [this, view]() {
         setActivePanel(view);
+    });
+    connect(view, &BibleView::requestSearch, this, [this, view]() {
+        openSearchDialog(view);
     });
     connect(view, &BibleView::requestOpenReference, this, [this, view](const QString &bookName, int chapter, int verse) {
         // Предпочитаем синодальный перевод
@@ -290,7 +294,7 @@ void MainWindow::setupUi()
     });
     menuView->addSeparator();
     menuView->addSeparator();
-    m_sidePanelAction = menuView->addAction(QString::fromUtf8("Боковая панель (история / закладки)"));
+    m_sidePanelAction = menuView->addAction(QString::fromUtf8("Боковая панель (история чтения)"));
     m_sidePanelAction->setCheckable(true);
     m_sidePanelAction->setChecked(true);
     m_sidePanelAction->setShortcut(QKeySequence(QStringLiteral("F9")));
@@ -336,6 +340,43 @@ void MainWindow::setupUi()
             v->setFontFamily(QStringLiteral("Noto Serif Hebrew"));
     });
 
+    // Меню «Закладки» (перед «Справка»)
+    auto *menuBookmarks = menuBar()->addMenu(QString::fromUtf8("Закладки"));
+    connect(menuBookmarks, &QMenu::aboutToShow, this, [this, menuBookmarks, activeView]() {
+        menuBookmarks->clear();
+        BibleView *v = activeView();
+        if (!v || !v->module()) {
+            QAction *a = menuBookmarks->addAction(QString::fromUtf8("Модуль не выбран"));
+            a->setEnabled(false);
+            return;
+        }
+        const QStringList entries = v->bookmarkEntries();
+        if (entries.isEmpty()) {
+            QAction *a = menuBookmarks->addAction(QString::fromUtf8("Закладок нет"));
+            a->setEnabled(false);
+        } else {
+            for (int i = 0; i < entries.size(); ++i) {
+                const QStringList p = entries.at(i).split(QLatin1Char('|'));
+                if (p.size() < 3)
+                    continue;
+                QString label = p.at(2);
+                label.replace(QLatin1Char('&'), QStringLiteral("&&"));
+                QAction *a = menuBookmarks->addAction(label);
+                connect(a, &QAction::triggered, v, [v, i]() { v->activateBookmark(i); });
+            }
+        }
+        menuBookmarks->addSeparator();
+        QAction *clear = menuBookmarks->addAction(QString::fromUtf8("Очистить закладки этого модуля"));
+        clear->setEnabled(!entries.isEmpty());
+        connect(clear, &QAction::triggered, v, [this, v]() {
+            if (QMessageBox::question(this, QString::fromUtf8("Очистить закладки"),
+                    QString::fromUtf8("Удалить все закладки для модуля «%1»?")
+                        .arg(v->module() ? v->module()->name() : QString()),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
+                v->clearBookmarksForCurrentModule();
+        });
+    });
+
     // Меню «Справка»
     auto *menuHelp = menuBar()->addMenu(QString::fromUtf8("Справка"));
     menuHelp->addAction(QString::fromUtf8("О программе"), this, [this]() {
@@ -354,13 +395,13 @@ void MainWindow::setupUi()
             "<ul>"
             "<li>До 3 окон с синхронизацией книг и глав</li>"
             "<li>Кнопки <b>S#</b> (Стронг), <b>Σ</b> (греческий в подстрочнике), абзацы, лупа</li>"
-            "<li>Поиск, закладки, история, параллельные места</li>"
+            "<li>Поиск (бинокль), закладки (меню), история чтения, параллельные места</li>"
             "<li>Общая боковая панель (F9), сравнение переводов</li>"
             "</ul>"
             "<p><b>Последние изменения</b></p>"
             "<ul>"
             "<li>S# / Σ — раздельное управление Стронгом и греческим текстом</li>"
-            "<li>Одна боковая панель справа: История и Закладки</li>"
+            "<li>Боковая панель справа: История чтения; закладки — в верхнем меню</li>"
             "<li>Порядок книг НЗ как в печатной синодальной Библии</li>"
             "<li>Индикатор ширины окон в строке состояния</li>"
             "<li>Универсальная сборка для Linux Mint 21.3 и 22.x</li>"
@@ -762,6 +803,22 @@ void MainWindow::applySplitterSizes()
     }
 }
 
+void MainWindow::openSearchDialog(BibleView *view)
+{
+    if (!view)
+        return;
+    SearchDialog dlg(&m_moduleManager, view->module(), this);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    const SearchTarget t = dlg.selectedTarget();
+    if (!t.module || !t.module->isValid())
+        return;
+    if (view->module() != t.module)
+        view->setModule(t.module);
+    view->goTo(t.book, t.chapter, t.verse);
+    view->highlightSearchHit(t.query, t.verse);
+}
+
 void MainWindow::attachSidePanelFor(BibleView *view)
 {
     if (!m_sideHostLayout)
@@ -809,6 +866,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 
 void MainWindow::syncOtherView(BibleView *source, int book, int chapter, int verse)
 {
+    if (!m_scrollSyncEnabled)
+        return;
     if (m_syncingViews || !source || book < 1 || chapter < 1)
         return;
 

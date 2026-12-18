@@ -163,8 +163,8 @@ QColor Theme::link() const
 
 QColor Theme::softHighlight() const
 {
-    // Мягкая заливка активного стиха лупы — всегда на бумажном фоне
-    return QColor(0xff, 0xe8, 0xd0);
+    // Мягкая заливка активного стиха лупы — в тон пергамента
+    return QColor(0xd9, 0xb7, 0x7f);
 }
 
 QColor Theme::highlightMark() const
@@ -398,6 +398,7 @@ QString Theme::adaptHtml(const QString &html) const
         { QStringLiteral("#e0d0a0"), QStringLiteral("#4a4034") },
         { QStringLiteral("#e0d0b0"), QStringLiteral("#4a4038") },
         { QStringLiteral("#e0d2b8"), QStringLiteral("#4a4038") },
+        { QStringLiteral("#eadcbe"), QStringLiteral("#4a4038") },
         { QStringLiteral("#d4c4a8"), QStringLiteral("#4a4038") },
         { QStringLiteral("#ddd0b8"), QStringLiteral("#4a4038") },
         { QStringLiteral("#ce93d8"), QStringLiteral("#6b4a7a") },

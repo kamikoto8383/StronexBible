@@ -72,6 +72,7 @@ private:
     QAction *m_sidePanelAction = nullptr;
     bool m_sidePanelVisible = true;
     void attachSidePanelFor(BibleView *view);
+    void openSearchDialog(BibleView *view);
     QVector<BibleView *> m_views;
     int m_panelCount = 2;
 
