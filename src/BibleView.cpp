@@ -4851,18 +4851,28 @@ void BibleView::loadChapter()
         html.replace(re2, QStringLiteral("href=\"mbible:\\1/\\2/\\3\""));
     }
 
+    // В заголовке главы показываем полное название книги, а не сокращение из поля выбора.
+    QString bookTitle = m_bookCombo ? m_bookCombo->currentText() : QString();
+    if (m_bookCombo) {
+        const int cur = m_bookCombo->currentIndex();
+        const QString full = cur >= 0
+                                 ? m_bookCombo->itemData(cur, Qt::UserRole + 1).toString()
+                                 : QString();
+        if (!full.isEmpty())
+            bookTitle = full;
+    }
     if (html.isEmpty()) {
         setBrowserHtml(m_textView, QString::fromUtf8(
             "<p style='color:#666'>Нет текста для %1, глава %2.</p>")
-            .arg(m_bookCombo->currentText()).arg(m_currentChapter));
+            .arg(bookTitle).arg(m_currentChapter));
     } else {
         const QString chapterTitle = (m_currentChapter == 0)
                                          ? QString::fromUtf8("Введение")
                                          : QString::number(m_currentChapter);
         const QString headerText = isDictionary
-                                       ? m_bookCombo->currentText().toHtmlEscaped()
+                                       ? bookTitle.toHtmlEscaped()
                                        : QString::fromUtf8("%1 %2")
-                                             .arg(m_bookCombo->currentText().toHtmlEscaped(),
+                                             .arg(bookTitle.toHtmlEscaped(),
                                                   chapterTitle);
         QString header = QString(
             "<div style='margin:0 0 0.55em 0;'>"
