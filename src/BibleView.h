@@ -43,6 +43,7 @@ public:
     /** Крестик и «+» на шапке панели (управление числом окон). */
     void setPanelChrome(bool canClose, bool canAdd);
     QWidget *sidePanelWidget() const { return m_sidePanel; }
+    int textTopOffset() const;
     /** Перекрасить панель под текущую тему (светлую / тёмную). */
     void applyTheme();
     /** Закладки текущего модуля (меню «Закладки»). Формат: book|chapter|label|snippet */
@@ -125,6 +126,7 @@ private:
     void updateFeatureButtons(bool strong, bool greek, bool paragraphs, bool lupa);
     static QString highlightTerms(const QString &escapedText, const QString &query);
     void applyTextStyle();
+    void refreshPanelChromeStyle();
     void showParallelsForVerse(int book, int chapter, int verse);
     QString bookmarkKey() const;
     void addHistoryEntry(int book, int chapter, int verse);

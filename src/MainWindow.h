@@ -65,6 +65,7 @@ private:
     void storeSplitterSizes();
     void updateSplitRatioIndicator();
     void applySplitterSizes();
+    void updateSidePanelTopOffset();
 
     QWidget *m_centralRoot = nullptr;
     QSplitter *m_splitter = nullptr;
@@ -87,6 +88,7 @@ private:
 
     ModuleManager m_moduleManager;
     BibleView *m_pendingView = nullptr;
+    BibleView *m_activeView = nullptr;
     bool m_uiRestored = false;
     bool m_syncingViews = false;
     bool m_syncingScroll = false;

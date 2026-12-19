@@ -1482,6 +1482,11 @@ public:
             "letter-spacing:0.01em; }"
             ".article-body { color:#1c140c; line-height:1.62; }"
             ".article-body p { margin:0.45em 0; }"
+            ".syntax-tree { font-family:'DejaVu Sans Mono','Liberation Mono','FreeMono',monospace; "
+            "font-size:0.92em; line-height:1.45; }"
+            "div[style*='white-space:pre-wrap'], div[style*='white-space: pre-wrap'] { "
+            "font-family:'DejaVu Sans Mono','Liberation Mono','FreeMono',monospace; "
+            "font-size:0.92em; line-height:1.45; }"
             ".dict-hero { background:transparent; border:none; padding:0; "
             "margin:0 0 0.8em 0; }"
             ".dict-hero-top { margin:0 0 0.2em 0; }"
@@ -1663,6 +1668,46 @@ public:
             body = stripStrongNums(body);
         // Греческие/еврейские слова в статьях тоже кликабельны
         body = linkifyOrigLangWords(body);
+        // Убираем «карточки» модулей: фоны, рамки и отступы, чтобы текст лежал на фоне, как в основном окне.
+        {
+            static const QRegularExpression reBg(
+                QStringLiteral("background(?:-color|-image)?:[^;]*;"),
+                QRegularExpression::CaseInsensitiveOption);
+            static const QRegularExpression reBorder(
+                QStringLiteral("border(?:-[a-z]+)?:[^;]*;"),
+                QRegularExpression::CaseInsensitiveOption);
+            static const QRegularExpression reRadius(
+                QStringLiteral("border-radius:[^;]*;"),
+                QRegularExpression::CaseInsensitiveOption);
+            static const QRegularExpression rePad(
+                QStringLiteral("padding(?:-[a-z]+)?:[^;]*;"),
+                QRegularExpression::CaseInsensitiveOption);
+            body.replace(reBg, QString());
+            body.replace(reBorder, QString());
+            body.replace(reRadius, QString());
+            body.replace(rePad, QString());
+        }
+        // Дерево синтаксиса: моноширинный шрифт, чтобы линии ├─ └─ совпадали.
+        static const QRegularExpression rePreWrap(
+            QStringLiteral("<div\\s+style='([^']*)'>"));
+        // Помечаем только те div, в стиле которых есть white-space:pre-wrap.
+        {
+            QRegularExpressionMatchIterator it = rePreWrap.globalMatch(body);
+            // Собираем замены справа налево, чтобы не сбивать индексы.
+            QVector<QPair<int,int>> spans;
+            QVector<QString> repls;
+            while (it.hasNext()) {
+                const auto m = it.next();
+                const QString style = m.captured(1);
+                if (!style.contains(QStringLiteral("white-space:pre-wrap"), Qt::CaseInsensitive))
+                    continue;
+                spans.append({m.capturedStart(0), m.capturedLength(0)});
+                repls.append(QStringLiteral("<div class='syntax-tree' style='%1'>").arg(style));
+            }
+            for (int i = spans.size() - 1; i >= 0; --i) {
+                body.replace(spans[i].first, spans[i].second, repls[i]);
+            }
+        }
         m_browser->setHtml(wrapHtml(body));
         if (m_backBtn)
             m_backBtn->setEnabled(!m_history.isEmpty());
@@ -2708,52 +2753,44 @@ BibleView::BibleView(QWidget *parent)
     mainLayout->setContentsMargins(6, 6, 6, 6);
     mainLayout->setSpacing(4);
 
-    auto *topLayout = new QHBoxLayout;
-    topLayout->setSpacing(4);
-    m_moduleLabel = new QLabel(QString::fromUtf8("Модуль не выбран"), this);
+    auto *topBar = new QWidget(this);
+    topBar->setObjectName(QStringLiteral("panelTopBar"));
+    topBar->setFixedHeight(28);
+    auto *topLayout = new QHBoxLayout(topBar);
+    topLayout->setContentsMargins(8, 2, 6, 2);
+    topLayout->setSpacing(6);
+    m_moduleLabel = new QLabel(QString::fromUtf8("Модуль не выбран"), topBar);
     m_moduleLabel->setStyleSheet("font-weight: 600;");
     m_moduleLabel->setMinimumWidth(40);
+    m_moduleLabel->setMaximumHeight(20);
+    m_moduleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_moduleLabel->setWordWrap(false);
     topLayout->addWidget(m_moduleLabel, 1);
 
     // «+» — добавить окно справа (только на крайней панели)
-    m_addBtn = new QPushButton(QString::fromUtf8("+"), this);
-    m_addBtn->setFixedSize(26, 24);
+    m_addBtn = new QPushButton(QString::fromUtf8("+"), topBar);
+    m_addBtn->setFixedSize(22, 22);
     m_addBtn->setToolTip(QString::fromUtf8("Добавить окно"));
     m_addBtn->setCursor(Qt::PointingHandCursor);
-    m_addBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  font-weight:700; font-size:16px; border-radius:6px;"
-        "  border:1px solid #7a9a6a; background:#3a4a32; color:#c8e6b0;"
-        "  padding:0;"
-        "}"
-        "QPushButton:hover { background:#4a6a40; border:1px solid #a8d090; color:#f0ffe0; }"
-        "QPushButton:pressed { background:#2a3a22; }"
-        "QPushButton:disabled { background:#2a2a28; color:#666; border:1px solid #444; }"
-    ));
+    m_addBtn->setObjectName(QStringLiteral("panelAddBtn"));
+    m_addBtn->setEnabled(false);
     m_addBtn->setVisible(false);
-    topLayout->addWidget(m_addBtn, 0, Qt::AlignRight | Qt::AlignVCenter);
+    topLayout->addWidget(m_addBtn, 0, Qt::AlignVCenter);
     connect(m_addBtn, &QPushButton::clicked, this, &BibleView::requestAddPanel);
 
     // «×» — закрыть это окно
-    m_closeBtn = new QPushButton(QString::fromUtf8("×"), this);
-    m_closeBtn->setFixedSize(26, 24);
+    m_closeBtn = new QPushButton(QString::fromUtf8("×"), topBar);
+    m_closeBtn->setFixedSize(22, 22);
     m_closeBtn->setToolTip(QString::fromUtf8("Закрыть окно"));
     m_closeBtn->setCursor(Qt::PointingHandCursor);
-    m_closeBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  font-weight:700; font-size:16px; border-radius:6px;"
-        "  border:1px solid #8a6a6a; background:#4a3232; color:#e8b0b0;"
-        "  padding:0;"
-        "}"
-        "QPushButton:hover { background:#8a3030; border:1px solid #e08080; color:#fff0f0; }"
-        "QPushButton:pressed { background:#5a2020; }"
-        "QPushButton:disabled { background:#2a2a28; color:#666; border:1px solid #444; }"
-    ));
+    m_closeBtn->setObjectName(QStringLiteral("panelCloseBtn"));
+    m_closeBtn->setEnabled(false);
     m_closeBtn->setVisible(false);
-    topLayout->addWidget(m_closeBtn, 0, Qt::AlignRight | Qt::AlignVCenter);
+    topLayout->addWidget(m_closeBtn, 0, Qt::AlignVCenter);
     connect(m_closeBtn, &QPushButton::clicked, this, &BibleView::requestClosePanel);
 
-    mainLayout->addLayout(topLayout);
+    mainLayout->addWidget(topBar);
+    refreshPanelChromeStyle();
 
     // Поиск + выбрать книгу + значки (порядок: книга, значки, поиск)
     auto *searchLayout = new QHBoxLayout;
@@ -3022,7 +3059,7 @@ BibleView::BibleView(QWidget *parent)
     // --- История чтения (единственное содержимое боковой панели) ---
     auto *histPage = new QWidget(side);
     auto *histLay = new QVBoxLayout(histPage);
-    histLay->setContentsMargins(4, 4, 4, 4);
+    histLay->setContentsMargins(4, 0, 4, 4);
     histLay->addWidget(new QLabel(QString::fromUtf8(
         "История чтения (место · модуль):"), histPage));
     m_historyList = new QListWidget(histPage);
@@ -3031,13 +3068,11 @@ BibleView::BibleView(QWidget *parent)
     connect(m_historyList, &QListWidget::itemClicked, this, &BibleView::onHistoryClicked);
 
     auto *histBtnRow = new QHBoxLayout;
-    auto *gotoHist = new QPushButton(QString::fromUtf8("Перейти"), histPage);
     auto *clearHist = new QPushButton(QString::fromUtf8("Очистить"), histPage);
     clearHist->setToolTip(QString::fromUtf8("Очистить всю историю чтения"));
-    histBtnRow->addWidget(gotoHist);
+    clearHist->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     histBtnRow->addWidget(clearHist);
     histLay->addLayout(histBtnRow);
-    connect(gotoHist, &QPushButton::clicked, this, &BibleView::onHistoryClicked);
     connect(clearHist, &QPushButton::clicked, this, &BibleView::onClearHistory);
 
     sideOuter->addWidget(histPage);
@@ -3190,6 +3225,39 @@ void BibleView::updateNavCompactMode()
         m_navRow1Lay->addStretch(1);
         m_navRow2Widget->setVisible(false);
     }
+}
+
+void BibleView::refreshPanelChromeStyle()
+{
+    const Theme &t = Theme::instance();
+    if (QWidget *topBar = findChild<QWidget *>(QStringLiteral("panelTopBar"))) {
+        topBar->setStyleSheet(QStringLiteral(
+            "QWidget#panelTopBar {"
+            "  background-color: %1;"
+            "  border-bottom: 1px solid %2;"
+            "  border-top-left-radius: 6px;"
+            "  border-top-right-radius: 6px;"
+            "}" )
+            .arg(t.card().name(), t.border().name()));
+    }
+    const QString btnStyle = QStringLiteral(
+        "QPushButton { background-color: #4a4034; color: #f0e6d6; border: 1px solid #5a4e40; border-radius: 4px; padding: 0; font-weight: 700; font-size: 13px; }"
+        "QPushButton:hover { background-color: #3a322c; border-color: #e09000; color: #f0e6d6; }"
+        "QPushButton:pressed { background-color: #1e1a16; }"
+    );
+    if (m_addBtn)
+        m_addBtn->setStyleSheet(btnStyle);
+    if (m_closeBtn)
+        m_closeBtn->setStyleSheet(btnStyle);
+    if (m_moduleLabel)
+        m_moduleLabel->setStyleSheet(QStringLiteral("font-weight: 600; color: %1;").arg(t.text().name()));
+}
+
+int BibleView::textTopOffset() const
+{
+    if (!m_textView)
+        return 0;
+    return m_textView->mapTo(const_cast<BibleView *>(this), QPoint(0, 0)).y();
 }
 
 void BibleView::resizeEvent(QResizeEvent *event)
@@ -4118,25 +4186,16 @@ void BibleView::applyTextStyle()
 void BibleView::applyTheme()
 {
     const Theme &t = Theme::instance();
-    applyTextStyle();
+    (void)t;
+
+    refreshPanelChromeStyle();
 
     if (m_activeBanner)
         setActiveHighlight(m_activeHighlight);
 
-    if (m_textView) {
-        const int keepScroll = m_textView->verticalScrollBar()
-                                   ? m_textView->verticalScrollBar()->value() : 0;
-        const bool prev = m_blockSettingsSave;
-        m_blockSettingsSave = true;
-        loadChapter();
-        m_blockSettingsSave = prev;
-        QTimer::singleShot(0, this, [this, keepScroll]() {
-            if (m_textView && m_textView->verticalScrollBar())
-                m_textView->verticalScrollBar()->setValue(keepScroll);
-            if (m_lupaActiveVerse > 0)
-                markActiveVerseSoft(m_lupaActiveVerse);
-        });
-    }
+    // Тема меняется быстро: не перезагружаем всю главу заново.
+    if (m_textView)
+        applyTextStyle();
     if (m_wordWindow)
         m_wordWindow->refreshTheme();
 }
