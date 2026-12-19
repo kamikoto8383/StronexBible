@@ -163,10 +163,8 @@ QColor Theme::link() const
 
 QColor Theme::softHighlight() const
 {
-    // Мягкая заливка активного стиха: полупрозрачный акцент, без «жёлтого»
-    QColor c = accent();
-    c.setAlpha(isDark() ? 70 : 60);
-    return c;
+    // Мягкая заливка активного стиха: спокойный серо-синий, без «жёлтого»
+    return isDark() ? QColor(0x3a, 0x42, 0x4c) : QColor(0xd8, 0xe0, 0xea);
 }
 
 QColor Theme::highlightMark() const
