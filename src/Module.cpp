@@ -2064,7 +2064,7 @@ QString result;
             if (!orig.isEmpty()) {
                 QString numberHtml = QString(
                     "<a name='v%1'></a>"
-                    "<sup style='font-weight:700; font-size:0.75em; color:#8a5a2b;'>%1</sup>")
+                    "<sup style='font-weight:700; font-size:0.75em; color:#8a5a2b;'>%1</sup> ")
                     .arg(v);
                 if (showVerseMenu) {
                     numberHtml += QString(
@@ -2106,7 +2106,7 @@ QString result;
         } else {
             numberHtml = QString(
                 "<a name='v%1'></a>"
-                "<sup style='font-weight:700; font-size:0.75em; color:#8a5a2b;'>%1</sup>")
+                "<sup style='font-weight:700; font-size:0.75em; color:#8a5a2b;'>%1</sup> ")
                 .arg(v) + menuIcon;
         }
 
