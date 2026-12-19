@@ -76,6 +76,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_scrollSyncEnabled = appSettings().value(QStringLiteral("ui/scrollSync"), true).toBool();
 
     setupUi();
+    qApp->installEventFilter(this);
     loadSettings();
     QObject::connect(qApp, &QCoreApplication::aboutToQuit, this, [this]() {
         storeSplitterSizes();
@@ -978,6 +979,19 @@ void MainWindow::setActivePanel(BibleView *view)
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    if (event->type() == QEvent::Enter) {
+        QWidget *w = qobject_cast<QWidget *>(watched);
+        while (w) {
+            for (BibleView *v : m_views) {
+                if (v && (w == v || v->isAncestorOf(w))) {
+                    if (m_activeView != v)
+                        setActivePanel(v);
+                    return QMainWindow::eventFilter(watched, event);
+                }
+            }
+            w = w->parentWidget();
+        }
+    }
     if (event->type() == QEvent::Resize) {
         for (BibleView *v : m_views) {
             if (v && watched == v) {
