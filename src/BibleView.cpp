@@ -3230,6 +3230,10 @@ void BibleView::updateNavCompactMode()
 void BibleView::refreshPanelChromeStyle()
 {
     const Theme &t = Theme::instance();
+    const bool active = m_activeHighlight;
+    const QColor bg = active ? t.accent() : t.card();
+    const QColor hoverBg = active ? t.accent().lighter(115) : t.hover();
+    const QColor labelColor = active ? QColor(QStringLiteral("#1a120a")) : t.text();
     if (QWidget *topBar = findChild<QWidget *>(QStringLiteral("panelTopBar"))) {
         topBar->setStyleSheet(QStringLiteral(
             "QWidget#panelTopBar {"
@@ -3237,9 +3241,14 @@ void BibleView::refreshPanelChromeStyle()
             "  border-bottom: 1px solid %2;"
             "  border-top-left-radius: 6px;"
             "  border-top-right-radius: 6px;"
+            "}"
+            "QWidget#panelTopBar:hover {"
+            "  background-color: %3;"
             "}" )
-            .arg(t.card().name(), t.border().name()));
+            .arg(bg.name(), t.border().name(), hoverBg.name()));
     }
+    if (m_moduleLabel)
+        m_moduleLabel->setStyleSheet(QStringLiteral("font-weight: 600; color: %1;").arg(labelColor.name()));
     const QString btnStyle = QStringLiteral(
         "QPushButton { background-color: #4a4034; color: #f0e6d6; border: 1px solid #5a4e40; border-radius: 4px; padding: 0; font-weight: 700; font-size: 13px; }"
         "QPushButton:hover { background-color: #3a322c; border-color: #e09000; color: #f0e6d6; }"
@@ -3249,8 +3258,6 @@ void BibleView::refreshPanelChromeStyle()
         m_addBtn->setStyleSheet(btnStyle);
     if (m_closeBtn)
         m_closeBtn->setStyleSheet(btnStyle);
-    if (m_moduleLabel)
-        m_moduleLabel->setStyleSheet(QStringLiteral("font-weight: 600; color: %1;").arg(t.text().name()));
 }
 
 int BibleView::textTopOffset() const
@@ -4089,6 +4096,7 @@ void BibleView::setActiveHighlight(bool active)
             m_activeBanner->setVisible(false);
         }
     }
+    refreshPanelChromeStyle();
     update();
 }
 
