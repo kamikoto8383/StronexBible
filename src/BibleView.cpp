@@ -17,6 +17,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QFile>
+#include <QTextStream>
 #include <QUrlQuery>
 #include <algorithm>
 #include <QVector>
@@ -3684,6 +3685,7 @@ void BibleView::markActiveVerseSoft(int verse)
         const QString bt = block.text();
         if (bt.contains(QString::fromUtf8("Глава")) || bt.contains(QString::fromUtf8("ГЛАВА"))
             || bt.contains(QChar(0x25C0)) || bt.contains(QChar(0x25B6))
+            || bt.contains(QChar(0x25C4)) || bt.contains(QChar(0x25BA))
             || bt.contains(QString::fromUtf8("Предыдущая"))
             || bt.contains(QString::fromUtf8("Следующая"))) {
             if (footerPos < 0)
@@ -3723,6 +3725,13 @@ void BibleView::markActiveVerseSoft(int verse)
         b = b.next();
         int guard = 0;
         while (b.isValid() && guard++ < 12) {
+            const QString _bt = b.text();
+            if (_bt.contains(QString::fromUtf8("Глава")) || _bt.contains(QString::fromUtf8("ГЛАВА"))
+                || _bt.contains(QChar(0x25C0)) || _bt.contains(QChar(0x25B6))
+                || _bt.contains(QChar(0x25C4)) || _bt.contains(QChar(0x25BA))
+                || _bt.contains(QString::fromUtf8("Предыдущая"))
+                || _bt.contains(QString::fromUtf8("Следующая")))
+                break;
             bool hitNext = false;
             for (auto it = b.begin(); !it.atEnd(); ++it) {
                 const QTextFragment frag = it.fragment();
@@ -3782,7 +3791,8 @@ void BibleView::markActiveVerseSoft(int verse)
             || t.contains(QString::fromUtf8("Следующая"))
             || t.contains(QString::fromUtf8("Глава"))
             || t.contains(QString::fromUtf8("ГЛАВА"))
-            || t.contains(QChar(0x25C0)) || t.contains(QChar(0x25B6)))
+            || t.contains(QChar(0x25C0)) || t.contains(QChar(0x25B6))
+            || t.contains(QChar(0x25C4)) || t.contains(QChar(0x25BA)))
             return true;
         for (auto it = b.begin(); !it.atEnd(); ++it) {
             const QTextFragment frag = it.fragment();
