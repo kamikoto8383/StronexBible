@@ -3407,6 +3407,7 @@ void BibleView::onPrevChapter()
         m_currentVerse = 1;
         loadChapter();
         refillVerseCombo(1);
+        addHistoryEntry(m_currentBook, m_currentChapter, 1);
         return;
     }
 
@@ -3425,6 +3426,7 @@ void BibleView::onPrevChapter()
         m_currentVerse = 1;
         loadChapter();
         refillVerseCombo(1);
+        addHistoryEntry(m_currentBook, m_currentChapter, 1);
     }
 }
 
@@ -3442,6 +3444,7 @@ void BibleView::onNextChapter()
         m_currentVerse = 1;
         loadChapter();
         refillVerseCombo(1);
+        addHistoryEntry(m_currentBook, m_currentChapter, 1);
         return;
     }
 
@@ -3458,6 +3461,7 @@ void BibleView::onNextChapter()
         m_currentVerse = 1;
         loadChapter();
         refillVerseCombo(1);
+        addHistoryEntry(m_currentBook, m_currentChapter, 1);
     }
 }
 
