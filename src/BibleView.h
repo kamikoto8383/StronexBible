@@ -54,6 +54,7 @@ public:
     void highlightSearchHit(const QString &query, int verse);
     /** Записать текущее место чтения в историю (для словарей, энциклопедий). */
     void recordHistoryPlace();
+    void refreshHistoryList();
 
     // Синхронный скролл: доля 0.0–1.0
     double scrollRatio() const;
@@ -65,6 +66,7 @@ signals:
     void requestClosePanel();
     void requestAddPanel();
     void requestActivatePanel();
+    void historyChanged();
     void requestSearch();
     /** Открыть запись истории: нужный модуль и место в нём. */
     void requestOpenHistory(const QString &moduleName, int book, int chapter, int verse);
@@ -132,7 +134,6 @@ private:
     void addHistoryEntry(int book, int chapter, int verse);
     void loadHistory();
     void saveHistory();
-    void refreshHistoryList();
 
     Module *m_module = nullptr;
     int m_fontSize = 13;

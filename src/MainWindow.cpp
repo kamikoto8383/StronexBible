@@ -168,6 +168,10 @@ void MainWindow::wireView(BibleView *view)
             [this, view](const QString &moduleName, int book, int chapter, int verse) {
                 openHistoryEntry(view, moduleName, book, chapter, verse);
             });
+    connect(view, &BibleView::historyChanged, this, [this]() {
+        for (BibleView *v : m_views)
+            if (v) v->refreshHistoryList();
+    });
     connect(view, &BibleView::requestOpenReference, this, [this, view](int canonBook, const QString &bookName, int chapter, int verse) {
         // Предпочитаем синодальный перевод
         Module *syn = nullptr;
@@ -885,6 +889,26 @@ void MainWindow::openSearchDialog(BibleView *view)
 void MainWindow::openHistoryEntry(BibleView *view, const QString &moduleName,
                                   int book, int chapter, int verse)
 {
+    // Выбираем окно для перехода: 1 окно — первое, 2 — второе, 3 — третье
+    BibleView *target = view;
+    int visibleCount = 0;
+    for (BibleView *v : m_views)
+        if (v && v->isVisible()) ++visibleCount;
+    if (visibleCount >= 2) {
+        // последнее видимое окно
+        for (int i = m_views.size() - 1; i >= 0; --i) {
+            if (m_views[i] && m_views[i]->isVisible()) {
+                target = m_views[i];
+                break;
+            }
+        }
+    } else if (visibleCount == 1) {
+        for (BibleView *v : m_views)
+            if (v && v->isVisible()) { target = v; break; }
+    }
+    if (!target)
+        target = view;
+    view = target;
     if (!view)
         return;
     Module *mod = m_moduleManager.moduleByName(moduleName);

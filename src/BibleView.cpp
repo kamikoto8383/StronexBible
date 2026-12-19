@@ -14,6 +14,7 @@
 #include <QEventLoop>
 #include <QStandardPaths>
 #include <QDir>
+#include <QDateTime>
 #include <QHash>
 #include <QFile>
 #include <QUrlQuery>
@@ -4620,6 +4621,8 @@ void BibleView::onVerseChanged(int index)
     if (v < 0)
         return;
     m_currentVerse = v;
+    if (!m_blockSettingsSave && v > 0 && m_module && m_currentBook > 0 && m_currentChapter > 0)
+        addHistoryEntry(m_currentBook, m_currentChapter, v);
     if (v > 0 && m_module && m_currentBook > 0 && m_currentChapter > 0) {
         QTimer::singleShot(30, this, [this, v]() {
             revealParallelVerse(m_currentBook, m_currentChapter, v);
@@ -6458,14 +6461,16 @@ void BibleView::addHistoryEntry(int book, int chapter, int verse)
             place += QStringLiteral(" · %1").arg(v);
     }
     place.replace(QLatin1Char('|'), QLatin1Char('/'));
-    // формат: module|bookId|chapter|verse|bookName|place
-    const QString entry = QStringLiteral("%1|%2|%3|%4|%5|%6")
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("dd.MM HH:mm"));
+    // формат: module|bookId|chapter|verse|bookName|place|stamp
+    const QString entry = QStringLiteral("%1|%2|%3|%4|%5|%6|%7")
                               .arg(modName)
                               .arg(book)
                               .arg(chapter)
                               .arg(v)
                               .arg(bookName)
-                              .arg(place);
+                              .arg(place)
+                              .arg(stamp);
 
     QSettings &s = appSettings();
     QStringList list = s.value(QStringLiteral("history/entries")).toStringList();
@@ -6482,6 +6487,7 @@ void BibleView::addHistoryEntry(int book, int chapter, int verse)
     s.setValue(QStringLiteral("history/entries"), list);
     s.sync();
     refreshHistoryList();
+    emit historyChanged();
 }
 
 void BibleView::loadHistory()
@@ -6627,9 +6633,12 @@ void BibleView::refreshHistoryList()
         const QString place = (p.size() >= 6 && !p[5].isEmpty())
             ? p[5]
             : historyPlaceLabel(m_module, book, chapter, verse, bookName);
+        const QString stamp = (p.size() >= 7) ? p[6] : QString();
         const QString modShort = shortModuleLabel(mod);
-        // «Наум 1:1 · НРП» — сначала место, модуль коротко
-        const QString label = QString::fromUtf8("%1 · %2").arg(place, modShort);
+        // «Наум 1:1 · НРП · 19.12 21:45»
+        QString label = QString::fromUtf8("%1 · %2").arg(place, modShort);
+        if (!stamp.isEmpty())
+            label += QString::fromUtf8("  %1").arg(stamp);
         auto *item = new QListWidgetItem(label, m_historyList);
         item->setData(Qt::UserRole, mod);
         item->setData(Qt::UserRole + 1, book);
@@ -6673,6 +6682,7 @@ void BibleView::onClearHistory()
     s.sync();
     if (m_historyList)
         m_historyList->clear();
+    emit historyChanged();
 }
 
 
