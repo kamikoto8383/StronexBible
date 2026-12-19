@@ -3825,7 +3825,6 @@ void BibleView::markActiveVerseSoft(int verse)
         QTextEdit::ExtraSelection sel;
         sel.cursor = bc;
         sel.format.setBackground(softBg);
-        sel.format.setProperty(QTextFormat::FullWidthSelection, true);
         sels.append(sel);
         if (block.contains(endPos))
             break;

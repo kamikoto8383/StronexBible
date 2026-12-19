@@ -163,8 +163,8 @@ QColor Theme::link() const
 
 QColor Theme::softHighlight() const
 {
-    // Мягкая заливка активного стиха: спокойный серо-синий, без «жёлтого»
-    return isDark() ? QColor(0x3a, 0x42, 0x4c) : QColor(0xd8, 0xe0, 0xea);
+    // Мягкая заливка активного стиха: тёплый приглушённый тон, без «жёлтого»
+    return isDark() ? QColor(0x4a, 0x40, 0x34) : QColor(0xd9, 0xc9, 0xa8);
 }
 
 QColor Theme::highlightMark() const
