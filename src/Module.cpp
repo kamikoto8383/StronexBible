@@ -1296,7 +1296,7 @@ static QString highlightSearchTerms(const QString &escapedText, const QString &q
         if (s.start > pos)
             out += escapedText.mid(pos, s.start - pos);
         out += QStringLiteral(
-            "<mark style=\"background:#ffe28a;color:#1a1000;padding:0 2px;"
+            "<mark style=\"background:#d8e0ea;color:#1a2a3a;padding:0 2px;"
             "border-radius:2px;font-weight:600;\">");
         out += escapedText.mid(s.start, s.end - s.start);
         out += QStringLiteral("</mark>");

@@ -169,13 +169,13 @@ QColor Theme::softHighlight() const
 
 QColor Theme::highlightMark() const
 {
-    // Подсветка поиска — всегда на бумажном фоне
-    return QColor(0xff, 0xe2, 0x8a);
+    // Подсветка поиска/параллелей — спокойный серо-синий, без «жёлтого»
+    return isDark() ? QColor(0x3a, 0x42, 0x4c) : QColor(0xd8, 0xe0, 0xea);
 }
 
 QColor Theme::highlightMarkText() const
 {
-    return QColor(0x1a, 0x10, 0x00);
+    return isDark() ? QColor(0xf0, 0xe6, 0xd6) : QColor(0x2a, 0x1f, 0x14);
 }
 
 // --- Стили ----------------------------------------------------------------
