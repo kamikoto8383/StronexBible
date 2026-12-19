@@ -3678,9 +3678,17 @@ void BibleView::markActiveVerseSoft(int verse)
     if (startPos < 0)
         return;
 
-    // Жёсткий предел: якорь подвала главы (не заливаем навигацию)
+    // Жёсткий предел: подвал главы (навигация ◀ Глава N ▶) — не заливаем
     int footerPos = -1;
     for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        const QString bt = block.text();
+        if (bt.contains(QString::fromUtf8("Глава")) || bt.contains(QString::fromUtf8("ГЛАВА"))
+            || bt.contains(QChar(0x25C0)) || bt.contains(QChar(0x25B6))
+            || bt.contains(QString::fromUtf8("Предыдущая"))
+            || bt.contains(QString::fromUtf8("Следующая"))) {
+            if (footerPos < 0)
+                footerPos = block.position();
+        }
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             const QTextFragment frag = it.fragment();
             if (!frag.isValid())
@@ -3766,12 +3774,15 @@ void BibleView::markActiveVerseSoft(int verse)
 
     // По одной FullWidthSelection на каждый блок — сплошная заливка без «дыр»
     // Блоки подвала (chnav) не заливаем
-    auto blockIsFooter = [](const QTextBlock &b) -> bool {
+        auto blockIsFooter = [](const QTextBlock &b) -> bool {
         if (!b.isValid())
             return false;
         const QString t = b.text();
         if (t.contains(QString::fromUtf8("Предыдущая"))
-            || t.contains(QString::fromUtf8("Следующая")))
+            || t.contains(QString::fromUtf8("Следующая"))
+            || t.contains(QString::fromUtf8("Глава"))
+            || t.contains(QString::fromUtf8("ГЛАВА"))
+            || t.contains(QChar(0x25C0)) || t.contains(QChar(0x25B6)))
             return true;
         for (auto it = b.begin(); !it.atEnd(); ++it) {
             const QTextFragment frag = it.fragment();
@@ -3780,6 +3791,12 @@ void BibleView::markActiveVerseSoft(int verse)
             const QString href = frag.charFormat().anchorHref();
             if (!href.isEmpty() && href.contains(QStringLiteral("chnav:")))
                 return true;
+            for (QString n : frag.charFormat().anchorNames()) {
+                if (n.startsWith(QLatin1Char('#')))
+                    n = n.mid(1);
+                if (n == QLatin1String("chfooter") || n == QLatin1String("nav-footer"))
+                    return true;
+            }
         }
         return false;
     };

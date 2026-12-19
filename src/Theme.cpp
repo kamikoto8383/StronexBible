@@ -163,8 +163,10 @@ QColor Theme::link() const
 
 QColor Theme::softHighlight() const
 {
-    // Мягкая заливка активного стиха лупы — в тон пергамента
-    return QColor(0xd9, 0xb7, 0x7f);
+    // Мягкая заливка активного стиха: полупрозрачный акцент, без «жёлтого»
+    QColor c = accent();
+    c.setAlpha(isDark() ? 70 : 60);
+    return c;
 }
 
 QColor Theme::highlightMark() const
