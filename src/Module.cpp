@@ -2064,10 +2064,8 @@ QString result;
             if (!orig.isEmpty()) {
                 QString numberHtml = QString(
                     "<a name='v%1'></a>"
-                    "<a href='v://%2/%3/%1' style='color:#8a5a2b; text-decoration:none;' "
-                    "title='К стиху'>"
-                    "<sup style='font-weight:700; font-size:0.75em;'>%1</sup></a>")
-                    .arg(v).arg(canonBook).arg(chapter);
+                    "<sup style='font-weight:700; font-size:0.75em; color:#8a5a2b;'>%1</sup>")
+                    .arg(v);
                 if (showVerseMenu) {
                     numberHtml += QString(
                         "<a href='verseact:%2:%3:%1' style='color:#d4891a;text-decoration:none;"
@@ -2108,10 +2106,8 @@ QString result;
         } else {
             numberHtml = QString(
                 "<a name='v%1'></a>"
-                "<a href='v://%2/%3/%1' style='color:#8a5a2b; text-decoration:none;' "
-                "title='К стиху'>"
-                "<sup style='font-weight:700; font-size:0.75em;'>%1</sup></a>")
-                .arg(v).arg(canonBook).arg(chapter) + menuIcon;
+                "<sup style='font-weight:700; font-size:0.75em; color:#8a5a2b;'>%1</sup>")
+                .arg(v) + menuIcon;
         }
 
         result += QString(
