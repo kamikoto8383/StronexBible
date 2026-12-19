@@ -3953,6 +3953,13 @@ void BibleView::revealParallelVerse(int book, int chapter, int verse)
             QTextBlock b = endc.block().next();
             int guard = 0;
             while (b.isValid() && guard++ < 8) {
+                const QString _bt = b.text();
+                if (_bt.contains(QString::fromUtf8("Глава")) || _bt.contains(QString::fromUtf8("ГЛАВА"))
+                    || _bt.contains(QChar(0x25C0)) || _bt.contains(QChar(0x25B6))
+                    || _bt.contains(QChar(0x25C4)) || _bt.contains(QChar(0x25BA))
+                    || _bt.contains(QString::fromUtf8("Предыдущая"))
+                    || _bt.contains(QString::fromUtf8("Следующая")))
+                    break;
                 bool hitNext = false;
                 for (auto it = b.begin(); !it.atEnd(); ++it) {
                     const QTextFragment frag = it.fragment();
