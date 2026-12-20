@@ -5504,7 +5504,6 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
         QAction *actCopy = menu.addAction(makeMenuCopyIcon(), QString::fromUtf8("Копировать стих"));
         QAction *actBookmark = menu.addAction(makeMenuBookmarkIcon(), QString::fromUtf8("В закладки"));
         QAction *actComment = menu.addAction(makeMenuCommentIcon(), QString::fromUtf8("Комментарии и толкования"));
-        QAction *actWordStudy = menu.addAction(QString::fromUtf8("Разбор слова (Strong)"));
 
         QAction *chosen = menu.exec(globalPos);
         if (!chosen)
@@ -5521,21 +5520,6 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
 
         if (chosen == actParallels) {
             showParallelsForVerse(book, chapter, verse);
-            return;
-        }
-        if (chosen == actWordStudy) {
-            QString strong = Module::firstStrongInVerse(book, chapter, verse);
-            if (strong.isEmpty()) {
-                const QString all = Module::lookupVerseStrongs(book, chapter, verse);
-                if (!all.isEmpty())
-                    strong = all.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts).value(0);
-            }
-            strong = strong.trimmed().toUpper();
-            if (!strong.isEmpty()) {
-                if (strong.at(0).isDigit())
-                    strong.prepend(book >= 40 ? QLatin1Char('G') : QLatin1Char('H'));
-                onAnchorClicked(QUrl(QStringLiteral("w://?s=") + strong));
-            }
             return;
         }
         if (chosen == actCompare) {
