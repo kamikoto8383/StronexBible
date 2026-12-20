@@ -6,8 +6,12 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QDebug>
+#include <QPalette>
+#include <QStyleFactory>
 #include "MainWindow.h"
+#include "Theme.h"
 #include <QIcon>
+
 
 static void loadBundledFonts()
 {
@@ -37,11 +41,15 @@ static void loadBundledFonts()
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
-    QApplication::setOrganizationName(QStringLiteral("BibleApp"));
-    QApplication::setApplicationName(QStringLiteral("BibleApp"));
-    QApplication::setApplicationVersion(QStringLiteral("1.5.33"));
-    QApplication::setApplicationDisplayName(QString::fromUtf8("Программа по изучению БИБЛИИ"));
+    QApplication::setOrganizationName(QStringLiteral("StronexBible"));
+    QApplication::setApplicationName(QStringLiteral("StronexBible"));
+    QApplication::setApplicationVersion(QStringLiteral("1.9.54"));
+    QApplication::setApplicationDisplayName(QString::fromUtf8("StronexBible"));
     QLocale::setDefault(QLocale(QLocale::Russian, QLocale::Russia));
+
+    // Одинаковый вид на всех системах, независимо от темы рабочего стола.
+    // Светлая или тёмная тема загружается из настроек пользователя.
+    Theme::instance().loadAndApply();
 
     loadBundledFonts();
 

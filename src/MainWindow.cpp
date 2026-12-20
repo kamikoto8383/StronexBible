@@ -1,6 +1,8 @@
 #include "MainWindow.h"
 #include "BibleView.h"
 #include "ModuleManagerDialog.h"
+#include "SearchDialog.h"
+#include "Theme.h"
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -22,12 +24,34 @@
 #include <QFile>
 #include <QTextStream>
 #include <QSplitter>
+#include <QMessageBox>
+#include <QSplitterHandle>
 #include <QList>
 #include <QMenuBar>
 #include <QMenu>
 #include <QKeySequence>
 #include <QTextBrowser>
 #include <QActionGroup>
+#include <QPainter>
+
+class FlatSplitterHandle : public QSplitterHandle {
+public:
+    using QSplitterHandle::QSplitterHandle;
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.fillRect(rect(), Theme::instance().window());
+    }
+};
+
+class FlatSplitter : public QSplitter {
+public:
+    using QSplitter::QSplitter;
+protected:
+    QSplitterHandle *createHandle() override {
+        return new FlatSplitterHandle(orientation(), this);
+    }
+};
 
 static QSettings &appSettings()
 {
@@ -46,12 +70,13 @@ MainWindow::MainWindow(QWidget *parent)
 {
     setMinimumSize(1000, 650);
     resize(1280, 800);
-    setWindowTitle(QString::fromUtf8("Программа по изучению БИБЛИИ"));
+    setWindowTitle(QString::fromUtf8("StronexBible"));
 
     // флаг до построения меню
     m_scrollSyncEnabled = appSettings().value(QStringLiteral("ui/scrollSync"), true).toBool();
 
     setupUi();
+    qApp->installEventFilter(this);
     loadSettings();
     QObject::connect(qApp, &QCoreApplication::aboutToQuit, this, [this]() {
         storeSplitterSizes();
@@ -103,9 +128,6 @@ MainWindow::MainWindow(QWidget *parent)
 
     saveSettings();
 
-    if (m_statusLabel && !m_views.isEmpty() && m_views[0] && m_views[0]->module())
-        m_statusLabel->setText(QString::fromUtf8("Загружен модуль: %1")
-                                   .arg(m_views[0]->module()->name()));
 }
 
 MainWindow::~MainWindow()
@@ -130,6 +152,87 @@ void MainWindow::wireView(BibleView *view)
     connect(view, &BibleView::requestLoadModule, this, [this, view]() {
         openModuleManagerFor(view, false); // «Моя библиотека» — выбор книги
     });
+    connect(view, &BibleView::requestClosePanel, this, [this, view]() {
+        closePanel(view);
+    });
+    connect(view, &BibleView::requestAddPanel, this, [this]() {
+        addPanel();
+    });
+    connect(view, &BibleView::requestActivatePanel, this, [this, view]() {
+        setActivePanel(view);
+    });
+    connect(view, &BibleView::requestSearch, this, [this, view]() {
+        openSearchDialog(view);
+    });
+    connect(view, &BibleView::requestOpenHistory, this,
+            [this, view](const QString &moduleName, int book, int chapter, int verse) {
+                openHistoryEntry(view, moduleName, book, chapter, verse);
+            });
+    connect(view, &BibleView::historyChanged, this, [this]() {
+        for (BibleView *v : m_views)
+            if (v) v->refreshHistoryList();
+    });
+    connect(view, &BibleView::requestOpenReference, this, [this, view](int canonBook, const QString &bookName, int chapter, int verse) {
+        // Предпочитаем синодальный перевод
+        Module *syn = nullptr;
+        Module *anyBible = nullptr;
+        for (Module *m : m_moduleManager.modules()) {
+            if (!m || !m->isValid() || !m->isBibleText())
+                continue;
+            if (!anyBible)
+                anyBible = m;
+            const QString n = m->name().toLower();
+            if (n.contains(QString::fromUtf8("синодальн")) || n.contains(QLatin1String("synodal"))) {
+                // без стронга предпочтительнее
+                if (!n.contains(QLatin1String("strong")) && !n.contains(QString::fromUtf8("стронг"))) {
+                    syn = m;
+                    break;
+                }
+                if (!syn)
+                    syn = m;
+            }
+        }
+        Module *target = syn ? syn : anyBible;
+        if (!target || !view)
+            return;
+        if (view->module() != target)
+            view->setModule(target);
+        int bookId = -1;
+        if (canonBook > 0) {
+            for (const auto &bi : target->books()) {
+                if (target->canonicalBookNumber(bi.id) == canonBook) {
+                    bookId = bi.id;
+                    break;
+                }
+            }
+        }
+        if (bookId < 0) {
+            for (const auto &bi : target->books()) {
+                const QString a = bi.fullName.toLower().simplified();
+                const QString b = bookName.toLower().simplified();
+                if (a == b || bi.shortName.toLower().simplified() == b
+                    || a.contains(b) || b.contains(a)) {
+                    bookId = bi.id;
+                    break;
+                }
+            }
+        }
+        // Перебор через findBookIdMatching с временным источником
+        if (bookId < 0) {
+            for (const auto &bi : target->books()) {
+                if (bi.fullName.contains(bookName, Qt::CaseInsensitive)
+                    || bookName.contains(bi.fullName, Qt::CaseInsensitive)
+                    || bi.shortName.contains(bookName, Qt::CaseInsensitive)) {
+                    bookId = bi.id;
+                    break;
+                }
+            }
+        }
+        if (bookId > 0)
+            view->goToVerseAtTop(bookId, chapter, verse > 0 ? verse : 1);
+        view->raise();
+        view->setFocus();
+    });
     connect(view, &BibleView::verseChanged, this, [this, view](int book, int chapter, int verse) {
         syncOtherView(view, book, chapter, verse);
     });
@@ -141,9 +244,8 @@ void MainWindow::wireView(BibleView *view)
 
 void MainWindow::setupUi()
 {
-    // Меню «Модули»
-    auto *menuModules = menuBar()->addMenu(QString::fromUtf8("Модули"));
-    auto *actManager = menuModules->addAction(QString::fromUtf8("Менеджер модулей…"));
+    // Пункт меню «Менеджер модулей» — сразу открывает менеджер
+    auto *actManager = menuBar()->addAction(QString::fromUtf8("Менеджер модулей"));
     connect(actManager, &QAction::triggered, this, [this]() {
         BibleView *target = m_views.isEmpty() ? nullptr : m_views[0];
         for (BibleView *v : m_views) {
@@ -225,6 +327,37 @@ void MainWindow::setupUi()
             v->setFontSize(v->fontSize() - 1);
     });
     menuView->addSeparator();
+    menuView->addSeparator();
+    m_sidePanelAction = menuView->addAction(QString::fromUtf8("Боковая панель (история чтения)"));
+    m_sidePanelAction->setCheckable(true);
+    m_sidePanelAction->setChecked(true);
+    m_sidePanelAction->setShortcut(QKeySequence(QStringLiteral("F9")));
+    connect(m_sidePanelAction, &QAction::toggled, this, [this](bool on) {
+        m_sidePanelVisible = on;
+        if (m_sideHost)
+            m_sideHost->setVisible(on);
+        if (on) {
+            BibleView *target = nullptr;
+            for (BibleView *v : m_views) {
+                if (v && v->isVisible() && v->isActiveHighlight()) {
+                    target = v;
+                    break;
+                }
+            }
+            if (!target) {
+                for (BibleView *v : m_views) {
+                    if (v && v->isVisible()) {
+                        target = v;
+                        break;
+                    }
+                }
+            }
+            attachSidePanelFor(target);
+        }
+        QSettings st;
+        st.setValue(QStringLiteral("ui/sidePanelVisible"), on);
+    });
+    menuView->addSeparator();
     auto *actNoto = menuView->addAction(QString::fromUtf8("Шрифт: Noto Serif"));
     connect(actNoto, &QAction::triggered, this, [activeView]() {
         if (BibleView *v = activeView())
@@ -241,40 +374,106 @@ void MainWindow::setupUi()
             v->setFontFamily(QStringLiteral("Noto Serif Hebrew"));
     });
 
+    // Меню «Закладки» (перед «Справка»)
+    auto *menuBookmarks = menuBar()->addMenu(QString::fromUtf8("Закладки"));
+    connect(menuBookmarks, &QMenu::aboutToShow, this, [this, menuBookmarks, activeView]() {
+        menuBookmarks->clear();
+        BibleView *v = activeView();
+        if (!v || !v->module()) {
+            QAction *a = menuBookmarks->addAction(QString::fromUtf8("Модуль не выбран"));
+            a->setEnabled(false);
+            return;
+        }
+        const QStringList entries = v->bookmarkEntries();
+        if (entries.isEmpty()) {
+            QAction *a = menuBookmarks->addAction(QString::fromUtf8("Закладок нет"));
+            a->setEnabled(false);
+        } else {
+            for (int i = 0; i < entries.size(); ++i) {
+                const QStringList p = entries.at(i).split(QLatin1Char('|'));
+                if (p.size() < 3)
+                    continue;
+                QString label = p.at(2);
+                if (p.size() >= 5 && !p.at(4).isEmpty())
+                    label += QStringLiteral("  ·  %1").arg(p.at(4));
+                label.replace(QLatin1Char('&'), QStringLiteral("&&"));
+                QAction *a = menuBookmarks->addAction(label);
+                connect(a, &QAction::triggered, v, [v, i]() { v->activateBookmark(i); });
+            }
+        }
+        menuBookmarks->addSeparator();
+        QAction *clear = menuBookmarks->addAction(QString::fromUtf8("Очистить закладки этого модуля"));
+        clear->setEnabled(!entries.isEmpty());
+        connect(clear, &QAction::triggered, v, [this, v]() {
+            if (QMessageBox::question(this, QString::fromUtf8("Очистить закладки"),
+                    QString::fromUtf8("Удалить все закладки для модуля «%1»?")
+                        .arg(v->module() ? v->module()->name() : QString()),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
+                v->clearBookmarksForCurrentModule();
+        });
+    });
+
     // Меню «Справка»
     auto *menuHelp = menuBar()->addMenu(QString::fromUtf8("Справка"));
     menuHelp->addAction(QString::fromUtf8("О программе"), this, [this]() {
-        if (m_statusLabel)
-            m_statusLabel->setText(QString::fromUtf8("Программа по изучению БИБЛИИ, версия 0.3.2"));
+        const QString ver = QCoreApplication::applicationVersion();
+        QMessageBox box(this);
+        box.setWindowTitle(QString::fromUtf8("О программе"));
+        box.setIcon(QMessageBox::Information);
+        box.setTextFormat(Qt::RichText);
+        box.setText(QString::fromUtf8("<b>StronexBible</b><br>Версия программы: <b>%1</b>").arg(ver.isEmpty() ? QStringLiteral("1.7.83") : ver));
+        box.setInformativeText(QString::fromUtf8(
+            "<p><b>Назначение</b><br>"
+            "Программа для изучения Библии: переводы, подстрочники, номера Стронга, "
+            "словари, комментарии и толкования. Модули BibleQuote и MyBible, "
+            "параллельное чтение в нескольких окнах.</p>"
+            "<p><b>Основные возможности</b></p>"
+            "<ul>"
+            "<li>До 3 окон с синхронизацией книг и глав</li>"
+            "<li>Кнопки <b>S#</b> (Стронг), <b>Σ</b> (греческий в подстрочнике), абзацы, лупа</li>"
+            "<li>Поиск (бинокль), закладки (меню), история чтения, параллельные места</li>"
+            "<li>Общая боковая панель (F9), сравнение переводов</li>"
+            "</ul>"
+            "<p><b>Последние изменения</b></p>"
+            "<ul>"
+            "<li>S# / Σ — раздельное управление Стронгом и греческим текстом</li>"
+            "<li>Боковая панель справа: История чтения; закладки — в верхнем меню</li>"
+            "<li>Порядок книг НЗ как в печатной синодальной Библии</li>"
+            "<li>Индикатор ширины окон в строке состояния</li>"
+            "<li>Универсальная сборка для Linux Mint 21.3 и 22.x</li>"
+            "<li>Точный клик по греческому / Стронг; «Назад» с позицией прокрутки</li>"
+            "</ul>"
+        ));
+        box.setStandardButtons(QMessageBox::Ok);
+        box.exec();
     });
 
+    // Переключатель темы в правом верхнем углу (в строке меню)
+    {
+        auto *corner = new QWidget(this);
+        auto *cornerLay = new QHBoxLayout(corner);
+        cornerLay->setContentsMargins(6, 0, 8, 0);
+        cornerLay->setSpacing(6);
+        auto *themeLabel = new QLabel(QString::fromUtf8("Тема"), corner);
+        themeLabel->setStyleSheet(QStringLiteral("color:%1; font-size:12px;").arg(Theme::instance().muted().name()));
+        connect(&Theme::instance(), &Theme::changed, themeLabel, [themeLabel](bool) {
+            themeLabel->setStyleSheet(QStringLiteral("color:%1; font-size:12px;").arg(Theme::instance().muted().name()));
+        });
+        cornerLay->addWidget(themeLabel);
+        cornerLay->addWidget(new ThemeSwitch(corner));
+        menuBar()->setCornerWidget(corner, Qt::TopRightCorner);
+    }
+
     m_centralRoot = new QWidget(this);
+    m_centralRoot->setObjectName(QStringLiteral("centralRoot"));
     setCentralWidget(m_centralRoot);
 
     auto *rootLayout = new QVBoxLayout(m_centralRoot);
     rootLayout->setContentsMargins(6, 6, 6, 6);
     rootLayout->setSpacing(6);
 
-    auto *toolbar = new QWidget(m_centralRoot);
-    auto *toolbarLayout = new QHBoxLayout(toolbar);
-    toolbarLayout->setContentsMargins(0, 0, 0, 0);
 
-    m_modulesButton = new QPushButton(QString::fromUtf8("Менеджер модулей…"), toolbar);
-    toolbarLayout->addWidget(m_modulesButton);
-    connect(m_modulesButton, &QPushButton::clicked, this, [this]() {
-        BibleView *target = m_views.isEmpty() ? nullptr : m_views[0];
-        for (BibleView *v : m_views) {
-            if (v && v->isActiveHighlight()) {
-                target = v;
-                break;
-            }
-        }
-        openModuleManagerFor(target);
-    });
-    toolbarLayout->addStretch();
-    rootLayout->addWidget(toolbar);
-
-    m_splitter = new QSplitter(Qt::Horizontal, m_centralRoot);
+    m_splitter = new FlatSplitter(Qt::Horizontal, m_centralRoot);
     m_splitter->setChildrenCollapsible(false);
     m_views.clear();
     m_views.reserve(MaxPanels);
@@ -282,19 +481,223 @@ void MainWindow::setupUi()
         auto *view = new BibleView(m_splitter);
         view->setObjectName(QStringLiteral("panel%1").arg(i));
         m_splitter->addWidget(view);
-        m_splitter->setStretchFactor(i, 0);
+        m_splitter->setStretchFactor(i, 1); // равный рост при ресайзе окна
         wireView(view);
         m_views.append(view);
     }
-    rootLayout->addWidget(m_splitter, 1);
+
+    // Одна общая боковая панель справа на всё окно
+    m_outerSplitter = new FlatSplitter(Qt::Horizontal, m_centralRoot);
+    m_outerSplitter->setChildrenCollapsible(false);
+    m_outerSplitter->addWidget(m_splitter);
+    m_sideHost = new QWidget(m_outerSplitter);
+    m_sideHostLayout = new QVBoxLayout(m_sideHost);
+    m_sideHostLayout->setContentsMargins(0, 0, 0, 0);
+    m_sideHostLayout->setSpacing(0);
+    m_sideHost->setMinimumWidth(220);
+    m_sideHost->setMaximumWidth(420);
+    m_outerSplitter->addWidget(m_sideHost);
+    m_outerSplitter->setStretchFactor(0, 1);
+    m_outerSplitter->setStretchFactor(1, 0);
+    // Разделители тонкие и неподвижные: ширину панелей менять нельзя
+    m_splitter->setHandleWidth(2);
+    m_outerSplitter->setHandleWidth(2);
+    for (int i = 1; i < m_splitter->count(); ++i) {
+        if (QSplitterHandle *h = m_splitter->handle(i)) {
+            h->setEnabled(false);
+            h->setCursor(Qt::ArrowCursor);
+        }
+    }
+    for (int i = 1; i < m_outerSplitter->count(); ++i) {
+        if (QSplitterHandle *h = m_outerSplitter->handle(i)) {
+            h->setEnabled(false);
+            h->setCursor(Qt::ArrowCursor);
+        }
+    }
+    connect(&Theme::instance(), &Theme::changed, this, [this](bool) {
+        auto upd = [](QSplitter *sp) {
+            if (!sp) return;
+            sp->update();
+            for (int i = 1; i < sp->count(); ++i)
+                if (QSplitterHandle *h = sp->handle(i))
+                    h->update();
+        };
+        upd(m_splitter);
+        upd(m_outerSplitter);
+    });
+    rootLayout->addWidget(m_outerSplitter, 1);
+
+    if (!m_views.isEmpty()) {
+        attachSidePanelFor(m_views[0]);
+        m_activeView = m_views[0];
+        QTimer::singleShot(0, this, [this]() { updateSidePanelTopOffset(); });
+        QTimer::singleShot(120, this, [this]() { updateSidePanelTopOffset(); });
+        QTimer::singleShot(400, this, [this]() { updateSidePanelTopOffset(); });
+    }
+    {
+        QSettings st;
+        m_sidePanelVisible = st.value(QStringLiteral("ui/sidePanelVisible"), true).toBool();
+        if (m_sideHost)
+            m_sideHost->setVisible(m_sidePanelVisible);
+        if (m_sidePanelAction)
+            m_sidePanelAction->setChecked(m_sidePanelVisible);
+    }
     connect(m_splitter, &QSplitter::splitterMoved, this, [this](int, int) {
         storeSplitterSizes();
+        updateSplitRatioIndicator();
+        if (m_splitRatioHideTimer)
+            m_splitRatioHideTimer->start();
+    });
+
+    // Индикатор соотношения ширин панелей (50% · 50%)
+    m_splitRatioLabel = new QLabel(m_centralRoot);
+    m_splitRatioLabel->setObjectName(QStringLiteral("splitRatioBadge"));
+    m_splitRatioLabel->setAlignment(Qt::AlignCenter);
+    m_splitRatioLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto applyBadgeStyle = [this]() {
+        const Theme &t = Theme::instance();
+        const QString bg = t.isDark() ? QStringLiteral("rgba(30, 28, 26, 215)")
+                                      : QStringLiteral("rgba(255, 252, 245, 235)");
+        m_splitRatioLabel->setStyleSheet(QStringLiteral(
+            "QLabel#splitRatioBadge {"
+            "  background-color: %1;"
+            "  color: %2;"
+            "  border: 1px solid %3;"
+            "  border-radius: 10px;"
+            "  padding: 4px 12px;"
+            "  font-size: 12px;"
+            "  font-weight: 700;"
+            "  letter-spacing: 0.5px;"
+            "}").arg(bg, t.text().name(), t.accent().name()));
+    };
+    applyBadgeStyle();
+    connect(&Theme::instance(), &Theme::changed, this, [applyBadgeStyle](bool) { applyBadgeStyle(); });
+    m_splitRatioLabel->hide();
+    m_splitRatioHideTimer = new QTimer(this);
+    m_splitRatioHideTimer->setSingleShot(true);
+    m_splitRatioHideTimer->setInterval(1600);
+    connect(m_splitRatioHideTimer, &QTimer::timeout, this, [this]() {
+        if (m_splitRatioLabel)
+            m_splitRatioLabel->hide();
     });
 
     applyPanelVisibility();
 
     m_statusLabel = new QLabel(this);
     statusBar()->addWidget(m_statusLabel, 1);
+
+    QTimer::singleShot(200, this, [this]() { updateSplitRatioIndicator(); });
+}
+
+void MainWindow::equalizeSplitterSizes()
+{
+    if (!m_splitter || m_panelCount < 1)
+        return;
+    int total = m_splitter->width();
+    if (total < 120) {
+        // ещё не отрисовали — повторим чуть позже
+        QTimer::singleShot(50, this, [this]() { equalizeSplitterSizes(); });
+        return;
+    }
+    const int n = m_panelCount;
+    const int each = total / n;
+    int rem = total - each * n;
+    QList<int> neu;
+    for (int i = 0; i < m_views.size(); ++i) {
+        if (i < n) {
+            int w = each + (rem > 0 ? 1 : 0);
+            if (rem > 0)
+                --rem;
+            neu << qMax(120, w);
+        } else {
+            neu << 0;
+        }
+    }
+    m_splitter->setSizes(neu);
+    storeSplitterSizes();
+    updateSplitRatioIndicator();
+    // панелям — пересчитать компактную навигацию под новую ширину
+    for (int i = 0; i < m_views.size() && i < n; ++i) {
+        if (m_views[i])
+            m_views[i]->updateGeometry();
+    }
+    updatePanelChrome();
+}
+
+void MainWindow::updatePanelChrome()
+{
+    const int n = m_panelCount;
+    for (int i = 0; i < m_views.size(); ++i) {
+        BibleView *v = m_views[i];
+        if (!v)
+            continue;
+        const bool visible = (i < n);
+        if (!visible)
+            continue;
+        const bool canClose = (n > 1);
+        const bool canAdd = (i == n - 1) && (n < MaxPanels);
+        v->setPanelChrome(canClose, canAdd);
+    }
+}
+
+void MainWindow::closePanel(BibleView *view)
+{
+    const int idx = indexOfView(view);
+    if (idx < 0 || m_panelCount <= 1)
+        return;
+
+    // Закрываем именно эту панель: сдвигаем её в конец видимых, затем уменьшаем число окон
+    if (idx < m_panelCount - 1) {
+        m_views.removeAt(idx);
+        m_views.insert(m_panelCount - 1, view);
+        for (int i = 0; i < m_views.size(); ++i) {
+            if (m_views[i])
+                m_splitter->insertWidget(i, m_views[i]);
+        }
+    }
+
+    // Если закрыли активную — подсветим соседнюю
+    setPanelCount(m_panelCount - 1);
+    if (!m_views.isEmpty() && m_views[0])
+        setActivePanel(m_views[0]);
+    if (m_statusLabel)
+        m_statusLabel->setText(QString::fromUtf8("Окно закрыто · осталось: %1").arg(m_panelCount));
+}
+
+void MainWindow::addPanel()
+{
+    if (m_panelCount >= MaxPanels)
+        return;
+
+    // Исходная панель — активная или последняя видимая
+    BibleView *src = nullptr;
+    for (BibleView *v : m_views) {
+        if (v && v->isVisible() && v->isActiveHighlight()) {
+            src = v;
+            break;
+        }
+    }
+    if (!src && m_panelCount > 0 && m_panelCount <= m_views.size())
+        src = m_views[m_panelCount - 1];
+
+    const int newIdx = m_panelCount;
+    setPanelCount(m_panelCount + 1);
+
+    BibleView *dst = (newIdx >= 0 && newIdx < m_views.size()) ? m_views[newIdx] : nullptr;
+    if (src && dst) {
+        // Не даём setModule/goTo синхронизировать уже открытые окна
+        const bool wasSyncing = m_syncingViews;
+        m_syncingViews = true;
+        if (src->module()) {
+            dst->setModule(src->module());
+            dst->goTo(src->currentBook(), src->currentChapter(),
+                      src->currentVerse() > 0 ? src->currentVerse() : 1);
+        }
+        m_syncingViews = wasSyncing;
+        setActivePanel(dst);
+    }
+    if (m_statusLabel)
+        m_statusLabel->setText(QString::fromUtf8("Окно добавлено · всего: %1").arg(m_panelCount));
 }
 
 void MainWindow::setPanelCount(int count)
@@ -302,13 +705,14 @@ void MainWindow::setPanelCount(int count)
     if (count < 1) count = 1;
     if (count > MaxPanels) count = MaxPanels;
     if (count == m_panelCount && !m_views.isEmpty()) {
-        // обновить галочку
         if (count >= 1 && count <= MaxPanels && m_windowActions[count - 1])
             m_windowActions[count - 1]->setChecked(true);
+        // Повторный выбор «N окон» — снова выровнять ширины
+        QTimer::singleShot(0, this, [this]() { equalizeSplitterSizes(); });
+        updatePanelChrome();
         return;
     }
 
-    storeSplitterSizes();
     m_panelCount = count;
     applyPanelVisibility();
 
@@ -318,32 +722,12 @@ void MainWindow::setPanelCount(int count)
     appSettings().setValue(QStringLiteral("ui/panelCount"), m_panelCount);
     appSettings().sync();
 
-    // Равномерно раздать ширину новым панелям, если нет сохранённых размеров
-    QTimer::singleShot(0, this, [this]() {
-        if (!m_splitter) return;
-        QList<int> sizes = m_splitter->sizes();
-        int visible = 0;
-        int total = 0;
-        for (int i = 0; i < sizes.size() && i < m_views.size(); ++i) {
-            if (m_views[i] && m_views[i]->isVisible()) {
-                visible++;
-                total += sizes[i];
-            }
-        }
-        if (visible < 1) return;
-        if (total < 100)
-            total = m_splitter->width() > 100 ? m_splitter->width() : 800;
-        const int each = total / visible;
-        QList<int> neu;
-        for (int i = 0; i < m_views.size(); ++i) {
-            if (m_views[i] && m_views[i]->isVisible())
-                neu << each;
-            else
-                neu << 0;
-        }
-        m_splitter->setSizes(neu);
-        storeSplitterSizes();
-    });
+    // Всегда равные доли при смене числа окон
+    QTimer::singleShot(0, this, [this]() { equalizeSplitterSizes(); });
+    QTimer::singleShot(80, this, [this]() { equalizeSplitterSizes(); });
+    QTimer::singleShot(0, this, [this]() { updateSidePanelTopOffset(); });
+    QTimer::singleShot(120, this, [this]() { updateSidePanelTopOffset(); });
+    updatePanelChrome();
 
     if (m_statusLabel)
         m_statusLabel->setText(QString::fromUtf8("Окон: %1").arg(m_panelCount));
@@ -390,10 +774,68 @@ void MainWindow::storeSplitterSizes()
     st.sync();
 }
 
+void MainWindow::updateSplitRatioIndicator()
+{
+    if (m_splitRatioLabel)
+        m_splitRatioLabel->hide();
+    return;
+
+    if (m_splitRatioLabel)
+        m_splitRatioLabel->hide();
+
+    const QList<int> sizes = m_splitter->sizes();
+    QVector<int> vis;
+    for (int i = 0; i < sizes.size() && i < m_views.size(); ++i) {
+        if (m_views[i] && m_views[i]->isVisible() && sizes[i] > 0)
+            vis.append(sizes[i]);
+    }
+    if (vis.size() < 2)
+        return;
+
+    int total = 0;
+    for (int s : vis)
+        total += s;
+    if (total < 1)
+        return;
+
+    QVector<int> pcts;
+    int sum = 0;
+    for (int i = 0; i < vis.size(); ++i) {
+        int p = qRound(100.0 * double(vis[i]) / double(total));
+        pcts.append(p);
+        sum += p;
+    }
+    if (!pcts.isEmpty() && sum != 100)
+        pcts.last() += (100 - sum);
+
+    QStringList parts;
+    for (int p : pcts)
+        parts << QStringLiteral("%1%").arg(p);
+    const QString ratio = parts.join(QString::fromUtf8(" · "));
+
+    // Только строка состояния, без плавающего бейджа и без знака =
+    const QString cur = m_statusLabel->text();
+    QString base = m_statusLabel->property("baseStatus").toString();
+    if (base.isEmpty() && !cur.contains(QString::fromUtf8("Окна:")))
+        m_statusLabel->setProperty("baseStatus", cur);
+    base = m_statusLabel->property("baseStatus").toString();
+    if (base.isEmpty())
+        m_statusLabel->setText(QString::fromUtf8("Окна: %1").arg(ratio));
+    else
+        m_statusLabel->setText(QString::fromUtf8("%1   |   Окна: %2").arg(base, ratio));
+}
+
+
 void MainWindow::applySplitterSizes()
 {
     if (!m_splitter)
         return;
+    // При 2–3 окнах всегда равные доли. Сохранённый перекос больше не применяем —
+    // именно он давал «среднее окно огромное» (27·46·27).
+    if (m_panelCount >= 2) {
+        equalizeSplitterSizes();
+        return;
+    }
     QSettings &st = appSettings();
     const QString raw = st.value(QStringLiteral("ui/splitSizes")).toString();
     if (!raw.isEmpty()) {
@@ -403,7 +845,6 @@ void MainWindow::applySplitterSizes()
             sizes << p.toInt();
         while (sizes.size() < m_views.size())
             sizes << 0;
-        // Обнулить скрытые
         for (int i = 0; i < sizes.size() && i < m_views.size(); ++i) {
             if (i >= m_panelCount)
                 sizes[i] = 0;
@@ -411,18 +852,143 @@ void MainWindow::applySplitterSizes()
                 sizes[i] = 200;
         }
         m_splitter->setSizes(sizes);
+    }
+}
+
+void MainWindow::openSearchDialog(BibleView *view)
+{
+    if (!view)
+        return;
+    if (!m_searchDialog) {
+        m_searchDialog = new SearchDialog(&m_moduleManager, view->module(), this);
+        m_searchDialog->setAttribute(Qt::WA_DeleteOnClose);
+        QPointer<BibleView> targetView(view);
+        connect(m_searchDialog, &SearchDialog::navigateRequested, this,
+                [this, targetView](const SearchTarget &t) {
+                    if (!targetView || !t.module || !t.module->isValid())
+                        return;
+                    if (targetView->module() != t.module)
+                        targetView->setModule(t.module);
+                    if (t.query.isEmpty())
+                        targetView->goToVerseAtTop(t.book, t.chapter, t.verse);
+                    else {
+                        targetView->goTo(t.book, t.chapter, t.verse);
+                        targetView->highlightSearchHit(t.query, t.verse);
+                    }
+                    raise();
+                    activateWindow();
+                });
+    } else {
+        m_searchDialog->setCurrentModule(view->module());
+    }
+    m_searchDialog->show();
+    m_searchDialog->setWindowState((m_searchDialog->windowState() & ~Qt::WindowMinimized)
+                                   | Qt::WindowActive);
+    m_searchDialog->raise();
+    m_searchDialog->activateWindow();
+}
+
+void MainWindow::openHistoryEntry(BibleView *view, const QString &moduleName,
+                                  int book, int chapter, int verse)
+{
+    // Выбираем окно для перехода: 1 окно — первое, 2 — второе, 3 — третье
+    BibleView *target = view;
+    int visibleCount = 0;
+    for (BibleView *v : m_views)
+        if (v && v->isVisible()) ++visibleCount;
+    if (visibleCount >= 2) {
+        // последнее видимое окно
+        for (int i = m_views.size() - 1; i >= 0; --i) {
+            if (m_views[i] && m_views[i]->isVisible()) {
+                target = m_views[i];
+                break;
+            }
+        }
+    } else if (visibleCount == 1) {
+        for (BibleView *v : m_views)
+            if (v && v->isVisible()) { target = v; break; }
+    }
+    if (!target)
+        target = view;
+    view = target;
+    if (!view)
+        return;
+    Module *mod = m_moduleManager.moduleByName(moduleName);
+    if (!mod || !mod->isValid()) {
+        if (m_statusLabel)
+            m_statusLabel->setText(QString::fromUtf8("Модуль не найден: %1").arg(moduleName));
         return;
     }
-    // Старый формат left/right
-    int left = st.value(QStringLiteral("ui/splitLeft"), -1).toInt();
-    int right = st.value(QStringLiteral("ui/splitRight"), -1).toInt();
-    if (left > 50 && right > 50 && m_panelCount == 2 && m_views.size() >= 2) {
-        QList<int> sizes;
-        sizes << left << right;
-        for (int i = 2; i < m_views.size(); ++i)
-            sizes << 0;
-        m_splitter->setSizes(sizes);
+
+    bool hasBook = false;
+    const auto books = mod->books();
+    for (const auto &b : books) {
+        if (b.id == book) {
+            hasBook = true;
+            break;
+        }
     }
+
+    const bool wasSyncing = m_syncingViews;
+    m_syncingViews = true;
+    if (view->module() != mod)
+        view->setModule(mod);
+    if (hasBook)
+        view->goToVerseAtTop(book, qMax(0, chapter), verse > 0 ? verse : 1);
+    else if (!books.isEmpty())
+        view->goTo(books.first().id, 1, 1);
+    m_syncingViews = wasSyncing;
+
+    QSettings &settings = appSettings();
+    const int idx = indexOfView(view);
+    if (idx >= 0) {
+        const QString key = panelKey(idx);
+        settings.setValue(key + QStringLiteral("/module"), mod->name());
+        settings.setValue(key + QStringLiteral("/book"), view->currentBook());
+        settings.setValue(key + QStringLiteral("/chapter"), view->currentChapter());
+        settings.sync();
+    }
+    setActivePanel(view);
+    if (m_statusLabel)
+        m_statusLabel->setText(QString::fromUtf8("Открыт модуль: %1").arg(mod->name()));
+}
+
+void MainWindow::attachSidePanelFor(BibleView *view)
+{
+    if (!m_sideHostLayout)
+        return;
+    while (m_sideHostLayout->count() > 0) {
+        QLayoutItem *it = m_sideHostLayout->takeAt(0);
+        if (it && it->widget())
+            it->widget()->hide();
+        delete it;
+    }
+    if (!view || !view->sidePanelWidget())
+        return;
+    QWidget *side = view->sidePanelWidget();
+    side->setParent(m_sideHost);
+    m_sideHostLayout->addWidget(side);
+    side->show();
+    QTimer::singleShot(0, this, [this]() { updateSidePanelTopOffset(); });
+}
+
+void MainWindow::updateSidePanelTopOffset()
+{
+    if (!m_sideHostLayout)
+        return;
+    int top = 0;
+    for (BibleView *v : m_views) {
+        if (!v || !v->isVisible())
+            continue;
+        top = qMax(top, v->textTopOffset());
+    }
+    if (m_activeView)
+        top = qMax(top, m_activeView->textTopOffset());
+    if (top < 0)
+        top = 0;
+    m_sideHostLayout->setContentsMargins(0, top, 0, 0);
+    if (m_sideHost)
+        m_sideHost->update();
 }
 
 void MainWindow::setActivePanel(BibleView *view)
@@ -431,10 +997,35 @@ void MainWindow::setActivePanel(BibleView *view)
         if (v)
             v->setActiveHighlight(v == view);
     }
+    m_activeView = view;
+    if (m_sidePanelVisible)
+        attachSidePanelFor(view);
+    updateSidePanelTopOffset();
 }
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    if (event->type() == QEvent::Enter) {
+        QWidget *w = qobject_cast<QWidget *>(watched);
+        while (w) {
+            for (BibleView *v : m_views) {
+                if (v && (w == v || v->isAncestorOf(w))) {
+                    if (m_activeView != v)
+                        setActivePanel(v);
+                    return QMainWindow::eventFilter(watched, event);
+                }
+            }
+            w = w->parentWidget();
+        }
+    }
+    if (event->type() == QEvent::Resize) {
+        for (BibleView *v : m_views) {
+            if (v && watched == v) {
+                QTimer::singleShot(0, this, [this]() { updateSidePanelTopOffset(); });
+                break;
+            }
+        }
+    }
     if (event->type() == QEvent::MouseButtonPress) {
         QWidget *w = qobject_cast<QWidget *>(watched);
         while (w) {
@@ -452,6 +1043,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 
 void MainWindow::syncOtherView(BibleView *source, int book, int chapter, int verse)
 {
+    if (!m_scrollSyncEnabled)
+        return;
     if (m_syncingViews || !source || book < 1 || chapter < 1)
         return;
 
@@ -575,7 +1168,115 @@ void MainWindow::openModuleManagerFor(BibleView *view, bool managementMode)
     connect(&dlg, &ModuleManagerDialog::moduleSelected, this, [this, view](Module *module) {
         if (!module || !view)
             return;
+
+        // Позиция ТОЛЬКО из другого окна с Библией (не из целевого).
+        int refBook = 0;
+        int refChapter = 1;
+        int refVerse = 1;
+        Module *refMod = nullptr;
+
+        // 1) активное другое окно  2) первое другое с Библией
+        for (BibleView *other : m_views) {
+            if (!other || other == view || !other->isVisible() || !other->isActiveHighlight())
+                continue;
+            Module *om = other->module();
+            if (!om || !om->isValid() || !om->isBibleText() || other->currentBook() < 1)
+                continue;
+            refBook = other->currentBook();
+            refChapter = qMax(1, other->currentChapter());
+            refVerse = qMax(1, other->currentVerse());
+            refMod = om;
+            break;
+        }
+        if (refBook < 1) {
+            for (BibleView *other : m_views) {
+                if (!other || other == view || !other->isVisible())
+                    continue;
+                Module *om = other->module();
+                if (!om || !om->isValid() || !om->isBibleText() || other->currentBook() < 1)
+                    continue;
+                refBook = other->currentBook();
+                refChapter = qMax(1, other->currentChapter());
+                refVerse = qMax(1, other->currentVerse());
+                refMod = om;
+                break;
+            }
+        }
+        // Если других окон нет — сохраняем позицию текущей панели
+        if (refBook < 1 && view->module() && view->module()->isValid()
+            && view->module()->isBibleText() && view->currentBook() > 0) {
+            refBook = view->currentBook();
+            refChapter = qMax(1, view->currentChapter());
+            refVerse = qMax(1, view->currentVerse());
+            refMod = view->module();
+        }
+
+        // Блокируем синк на всё время смены модуля, иначе setModule
+        // откроет «первую книгу» и утащит соседние окна
+        const bool wasSyncing = m_syncingViews;
+        m_syncingViews = true;
+
         view->setModule(module);
+
+        if (!module->isBibleText())
+            view->recordHistoryPlace();
+
+        if (module->isBibleText()) {
+            int targetBook = 0;
+            int targetChapter = 1;
+            int targetVerse = 1;
+
+            // Пытаемся попасть в ту же книгу, что в соседнем окне
+            if (refBook > 0 && refMod) {
+                int dstBook = module->findBookIdMatching(refMod, refBook);
+                if (dstBook < 1)
+                    dstBook = refBook;
+                bool has = false;
+                for (const auto &b : module->books()) {
+                    if (b.id == dstBook) {
+                        has = true;
+                        break;
+                    }
+                }
+                if (has) {
+                    targetBook = dstBook;
+                    targetChapter = refChapter;
+                    targetVerse = refVerse;
+                }
+            }
+
+            // Книги нет в новом модуле (напр. Бытие при только-НЗ) —
+            // открываем первую книгу модуля (для РБО — Матфей)
+            if (targetBook < 1) {
+                for (const auto &b : module->books()) {
+                    if (b.id > 0) {
+                        targetBook = b.id;
+                        targetChapter = 1;
+                        targetVerse = 1;
+                        break;
+                    }
+                }
+            }
+
+            if (targetBook > 0)
+                view->goTo(targetBook, targetChapter, targetVerse);
+
+            // Соседние окна с Библией — на ту же книгу/главу/стих
+            for (BibleView *other : m_views) {
+                if (!other || other == view || !other->isVisible())
+                    continue;
+                Module *om = other->module();
+                if (!om || !om->isValid() || !om->isBibleText())
+                    continue;
+                const int otherBook = om->findBookIdMatching(module, targetBook);
+                if (otherBook < 1)
+                    continue;
+                other->goTo(otherBook, targetChapter, targetVerse);
+            }
+        }
+
+        m_syncingViews = wasSyncing;
+
         QSettings &settings = appSettings();
         const int idx = indexOfView(view);
         const QString key = (idx >= 0) ? panelKey(idx) : QStringLiteral("panel/0");
@@ -690,11 +1391,13 @@ void MainWindow::saveSettings()
 void MainWindow::showEvent(QShowEvent *event)
 {
     QMainWindow::showEvent(event);
-    QTimer::singleShot(50, this, [this]() { applySplitterSizes(); });
-    QTimer::singleShot(250, this, [this]() { applySplitterSizes(); });
+    // Не восстанавливаем перекошенные доли — всегда равные окна.
+    // (раньше applySplitterSizes() после equalize снова ставил 27·46·27)
+    QTimer::singleShot(30, this, [this]() { equalizeSplitterSizes(); });
+    QTimer::singleShot(150, this, [this]() { equalizeSplitterSizes(); });
     if (!m_uiRestored) {
         m_uiRestored = true;
-        QTimer::singleShot(600, this, [this]() { applySplitterSizes(); });
+        QTimer::singleShot(400, this, [this]() { equalizeSplitterSizes(); });
     }
 }
 

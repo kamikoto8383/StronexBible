@@ -73,50 +73,8 @@ Module* ModuleManager::moduleAt(int index) const
 
 bool ModuleManager::ensureTestModule()
 {
-    bool ok = true;
-
-    // Полный синодальный перевод из /usr/share/bibleapp/modules/synodal
-    QString synPath = m_modulesPath + "/synodal";
-    if (!(QDir(synPath).exists() && QFile::exists(synPath + "/data.sqlite"))) {
-        QStringList candidates;
-        candidates << "/usr/share/bibleapp/modules/synodal";
-        candidates << QCoreApplication::applicationDirPath() + "/../share/bibleapp/modules/synodal";
-        candidates << QCoreApplication::applicationDirPath() + "/modules/synodal";
-        for (const QString &src : candidates) {
-            if (QDir(src).exists() && QFile::exists(src + "/data.sqlite")) {
-                QDir().mkpath(synPath);
-                QFile::copy(src + "/data.sqlite", synPath + "/data.sqlite");
-                QFile::copy(src + "/module.json", synPath + "/module.json");
-                break;
-            }
-        }
-    }
-
-    QString testPath = m_modulesPath + "/synodal_test";
-    if (!(QDir(testPath).exists() && QFile::exists(testPath + "/module.json"))) {
-        if (!Module::createTestModule(testPath))
-            ok = false;
-    }
-
-    // Полный подстрочник 66 книг
-    QString ilPath = m_modulesPath + "/interlinear";
-    if (!(QDir(ilPath).exists() && QFile::exists(ilPath + "/data.sqlite"))) {
-        QStringList candidates;
-        candidates << "/usr/share/bibleapp/modules/interlinear";
-        candidates << QCoreApplication::applicationDirPath() + "/../share/bibleapp/modules/interlinear";
-        candidates << QCoreApplication::applicationDirPath() + "/modules/interlinear";
-        for (const QString &src : candidates) {
-            if (QDir(src).exists() && QFile::exists(src + "/data.sqlite")) {
-                QDir().mkpath(ilPath);
-                QFile::copy(src + "/data.sqlite", ilPath + "/data.sqlite");
-                QFile::copy(src + "/module.json", ilPath + "/module.json");
-                break;
-            }
-        }
-    }
-
-    loadModules();
-    return ok;
+    // Встроенные модули не поставляются — только то, что установил пользователь
+    return true;
 }
 
 bool ModuleManager::importConvertedModule(const QString &sourcePath, const QString &name)

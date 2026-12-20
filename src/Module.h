@@ -54,20 +54,29 @@ public:
     QString description() const { return m_description; }
     QString type() const { return m_type; }
     QString language() const { return m_language; }
+    /** Подпись главы из модуля («Глава», «Псалом»…) */
+    QString chapterString() const { return m_chapterString; }
+    QString chapterStringPs() const { return m_chapterStringPs; }
+    QString chapterLabel(int book) const;
 
     QVector<BookInfo> books() const { return m_books; }
     QStringList bookNames() const;
 
     QString getVerseText(int book, int chapter, int verse) const;
-    QString getChapterText(int book, int chapter, const QString &highlightQuery = QString()) const;
+    /** limit < 0 — без ограничения (для словарей передаётся 100). */
+    QString getChapterText(int book, int chapter, const QString &highlightQuery = QString(),
+                           int limit = -1, bool enableVerseMenu = false) const;
     int chapterCount(int book) const;
     int verseCount(int book, int chapter) const;
     /** Реально существующие номера глав (может включать 0 — «Введение»). */
     QVector<int> chapterNumbers(int book) const;
     /** Реально существующие номера стихов (без «дыр»). */
     QVector<int> verseNumbers(int book, int chapter) const;
+    /** Диапазоны абзацев главы по маркерам <pb/> в тексте модуля (пусто, если их нет). */
+    QVector<QPair<int, int>> paragraphRanges(int book, int chapter) const;
 
-    QVector<SearchHit> search(const QString &query, int limit = 50) const;
+    QVector<SearchHit> search(const QString &query, int limit = 50, bool caseSensitive = false,
+                              bool exactPhrase = false) const;
 
     static bool createTestModule(const QString &targetDir);
     static bool createInterlinearModule(const QString &targetDir);
@@ -76,13 +85,42 @@ public:
     static QString lookupStrongGloss(const QString &strongNum);
     /** Полная статья Стронга (HTML, с русским кратким значением). */
     static QString lookupStrongArticle(const QString &strongNum);
+    /** Путь к wordstudy.sqlite (occurrence + strong). */
+    static QString wordStudyDbPath();
+    /** HTML-блок вхождений слова по номеру Стронга (ссылки ref:). */
+    static QString wordStudyOccurrencesHtml(const QString &strongNum, int limit = 40);
+    /** Путь к аудио-файлу слова (если есть). */
+    static QString wordStudyAudioPath(const QString &strongNum);
+    static QString wordStudyTranslit(const QString &strongNum);
+    /** Первый номер Стронга в стихе (из подстрочника). */
+    static QString firstStrongInVerse(int book, int chapter, int verse);
+    /** Статья из установленных словарей/лексиконов по теме (G1247, H430, слово и т.п.).
+     *  Собирает статьи из всех установленных словарей. */
+    static QString lookupInDictionaries(const QString &topic);
+    /** Совпадения греческого слова / номера Стронга в комментариях и лингвистических ключах. */
+    static QString lookupInCommentaries(const QString &word, const QString &strongNum = QString());
+    /** Подобрать номер Стронга по форме слова / русской глоссе */
+    static QString lookupStrongByWord(const QString &orig, const QString &gloss);
+    /** Быстрый поиск номера Стронга по лемме (без диакритики) в словарях. */
+    static QString lookupStrongByLemma(const QString &word);
+    /** Сноска из модулей type=footnotes: book/chapter/verse + marker (1, t, …) */
+    static QString lookupFootnote(const QString &bookName, int chapter, int verse, const QString &marker,
+                              const QString &preferredModuleName = QString());
     static QString lookupGloss(const QString &greekWord);
+    /** Статья абзаца из установленного модуля синтаксиса (по книге/главе/стиху
+     *  источника). Для диапазона стихов статьи объединяются по порядку.
+     *  Пусто, если модуль не установлен или статей нет. */
+    static QString lookupParagraphArticle(const Module *source, int book, int chapter, int verse);
+    static QString lookupParagraphArticle(const Module *source, int book, int chapter,
+                                          int verse, int verseTo);
     static QVector<CrossRef> lookupCrossRefs(int book, int chapter, int verse);
     static QString bookAbbr(int bookId);
     static QString formatRef(int book, int chapter, int verseStart, int verseEnd = 0);
     QString bookNameById(int id) const;
     QString bookShortNameById(int id) const;
     int findBookIdMatching(const Module *other, int otherBookId) const;
+    /** Номер книги в каноне 1–66 (0 если не сопоставлено). */
+    int canonicalBookNumber(int bookId) const;
 
 private:
     bool load();
@@ -93,6 +131,8 @@ private:
     QString m_description;
     QString m_type = "bible";
     QString m_language = "ru";
+    QString m_chapterString;
+    QString m_chapterStringPs;
     bool m_valid = false;
     QVector<BookInfo> m_books;
 

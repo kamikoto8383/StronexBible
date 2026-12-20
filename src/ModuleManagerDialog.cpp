@@ -1,11 +1,14 @@
 #include "ModuleManagerDialog.h"
+#include "Theme.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QListWidget>
+#include <QAbstractItemView>
 #include <QScrollBar>
 #include <QStyleFactory>
 #include <QLabel>
 #include <QPushButton>
+#include <QAbstractButton>
 #include <QButtonGroup>
 #include <QFileDialog>
 #include <QMessageBox>
@@ -15,6 +18,7 @@
 #include <QRegularExpression>
 #include <QMetaObject>
 #include <QDir>
+#include <QFileInfo>
 #include <QColor>
 #include <QBrush>
 #include <QPalette>
@@ -23,6 +27,67 @@
 #include <QProgressBar>
 #include <QDialogButtonBox>
 #include <QTextEdit>
+#include <QWheelEvent>
+#include <QPropertyAnimation>
+#include <QEasingCurve>
+#include <QAbstractAnimation>
+#include <QEvent>
+#include <QSettings>
+
+
+
+// Колёсико: ровно один пункт списка, без анимации (без прыжков)
+class OneItemWheelFilter : public QObject
+{
+public:
+    explicit OneItemWheelFilter(QListWidget *list, QObject *parent = nullptr)
+        : QObject(parent)
+        , m_list(list)
+    {
+    }
+
+    bool eventFilter(QObject *obj, QEvent *event) override
+    {
+        if (!m_list || event->type() != QEvent::Wheel)
+            return QObject::eventFilter(obj, event);
+
+        auto *we = static_cast<QWheelEvent *>(event);
+        const int ad = we->angleDelta().y();
+        if (ad == 0)
+            return true;
+
+        const int count = m_list->count();
+        if (count <= 0)
+            return true;
+
+        // Верхний видимый пункт
+        QListWidgetItem *topItem = m_list->itemAt(4, 4);
+        int row = topItem ? m_list->row(topItem) : 0;
+        if (row < 0)
+            row = 0;
+
+        // Один щелчок = один пункт (знак: вверх ad>0 → к началу списка)
+        int notches = ad / 120;
+        if (notches == 0)
+            notches = (ad > 0) ? 1 : -1;
+
+        row -= notches;
+        if (row < 0)
+            row = 0;
+        if (row >= count)
+            row = count - 1;
+
+        QListWidgetItem *item = m_list->item(row);
+        if (item)
+            m_list->scrollToItem(item, QAbstractItemView::PositionAtTop);
+
+        return true; // событие обработано
+    }
+
+private:
+    QListWidget *m_list = nullptr;
+};
+
 
 ModuleManagerDialog::ModuleManagerDialog(ModuleManager *manager, QWidget *parent,
                                          const QString &currentModuleName,
@@ -38,123 +103,27 @@ ModuleManagerDialog::ModuleManagerDialog(ModuleManager *manager, QWidget *parent
                        : windowTitle);
     resize(560, 420);
 
-    // Фон как у окон текста (#f7f0e0), чёрный текст — без белого
-    const QColor paper(0xf7, 0xf0, 0xe0);
-    const QColor black(0x00, 0x00, 0x00);
-    const QColor sel(0xe0, 0xd0, 0xa0);
+    // Стиль диалога по текущей теме приложения
     {
         QPalette pal = this->palette();
+        const Theme &t = Theme::instance();
         for (int gi = 0; gi < 3; ++gi) {
             const auto g = static_cast<QPalette::ColorGroup>(gi);
-            pal.setColor(g, QPalette::Window, paper);
-            pal.setColor(g, QPalette::Base, paper);
-            pal.setColor(g, QPalette::AlternateBase, paper);
-            pal.setColor(g, QPalette::Text, black);
-            pal.setColor(g, QPalette::WindowText, black);
-            pal.setColor(g, QPalette::ButtonText, black);
-            pal.setColor(g, QPalette::BrightText, black);
-            pal.setColor(g, QPalette::Button, QColor(0xef, 0xe6, 0xd2));
-            pal.setColor(g, QPalette::Highlight, sel);
-            pal.setColor(g, QPalette::HighlightedText, black);
+            pal.setColor(g, QPalette::Window, t.window());
+            pal.setColor(g, QPalette::Base, t.base());
+            pal.setColor(g, QPalette::AlternateBase, t.hover());
+            pal.setColor(g, QPalette::Text, t.text());
+            pal.setColor(g, QPalette::WindowText, t.text());
+            pal.setColor(g, QPalette::ButtonText, t.text());
+            pal.setColor(g, QPalette::BrightText, t.selectionText());
+            pal.setColor(g, QPalette::Button, t.buttonBg());
+            pal.setColor(g, QPalette::Highlight, t.selection());
+            pal.setColor(g, QPalette::HighlightedText, t.selectionText());
         }
         setPalette(pal);
         setAutoFillBackground(true);
     }
-
-    setStyleSheet(QStringLiteral(
-        "QDialog {"
-        "  background-color: #f7f0e0;"
-        "  color: #000000;"
-        "}"
-        "QLabel {"
-        "  background-color: #f7f0e0;"
-        "  color: #000000;"
-        "}"
-        "QListWidget {"
-        "  background-color: #f7f0e0;"
-        "  color: #000000;"
-        "  border: 1px solid #c4b090;"
-        "  outline: 0;"
-        "  font-size: 13px;"
-        "}"
-        "QListWidget::item {"
-        "  background-color: #f7f0e0;"
-        "  color: #000000;"
-        "  padding: 10px 12px;"
-        "  margin: 0px;"
-        "  min-height: 22px;"
-        "  border: none;"
-        "  border-bottom: 1px solid #e0d4bc;"
-        "}"
-        "QListWidget::item:selected,"
-        "QListWidget::item:selected:active,"
-        "QListWidget::item:selected:!active {"
-        "  background-color: #e8d4a8;"
-        "  color: #000000;"
-        "}"
-        "QListWidget::item:hover {"
-        "  background-color: #efe4cc;"
-        "  color: #000000;"
-        "}"
-        /* Скролл как в основных окнах текста */
-        "QListWidget QScrollBar:vertical {"
-        "  background: #f0e6d0;"
-        "  width: 14px;"
-        "  margin: 0;"
-        "  border-radius: 7px;"
-        "  border: none;"
-        "}"
-        "QListWidget QScrollBar::handle:vertical {"
-        "  background: #c4b090;"
-        "  min-height: 32px;"
-        "  border-radius: 7px;"
-        "  border: 1px solid #a89070;"
-        "}"
-        "QListWidget QScrollBar::handle:vertical:hover {"
-        "  background: #b09a78;"
-        "}"
-        "QListWidget QScrollBar::add-line:vertical,"
-        "QListWidget QScrollBar::sub-line:vertical {"
-        "  height: 0; background: none;"
-        "}"
-        "QListWidget QScrollBar::add-page:vertical,"
-        "QListWidget QScrollBar::sub-page:vertical {"
-        "  background: #f0e6d0;"
-        "}"
-        "QListWidget QScrollBar:horizontal {"
-        "  background: #f0e6d0;"
-        "  height: 14px;"
-        "  margin: 0;"
-        "  border-radius: 7px;"
-        "  border: none;"
-        "}"
-        "QListWidget QScrollBar::handle:horizontal {"
-        "  background: #c4b090;"
-        "  min-width: 32px;"
-        "  border-radius: 7px;"
-        "  border: 1px solid #a89070;"
-        "}"
-        "QListWidget QScrollBar::handle:horizontal:hover {"
-        "  background: #b09a78;"
-        "}"
-        "QListWidget QScrollBar::add-line:horizontal,"
-        "QListWidget QScrollBar::sub-line:horizontal {"
-        "  width: 0; background: none;"
-        "}"
-        "QListWidget QScrollBar::add-page:horizontal,"
-        "QListWidget QScrollBar::sub-page:horizontal {"
-        "  background: #f0e6d0;"
-        "}"
-        "QPushButton {"
-        "  background-color: #efe6d2;"
-        "  color: #000000;"
-        "  border: 1px solid #c4b090;"
-        "  border-radius: 4px;"
-        "  padding: 6px 12px;"
-        "}"
-        "QPushButton:hover { background-color: #e8dcc4; color: #000000; }"
-        "QPushButton:pressed { background-color: #dccfb0; color: #000000; }"
-    ));
+    setStyleSheet(Theme::instance().dialogStyleSheet());
 
     auto *layout = new QVBoxLayout(this);
 
@@ -174,135 +143,88 @@ ModuleManagerDialog::ModuleManagerDialog(ModuleManager *manager, QWidget *parent
             b->setCheckable(true);
             b->setMinimumHeight(32);
             b->setCursor(Qt::PointingHandCursor);
+            const Theme &t = Theme::instance();
             b->setStyleSheet(QStringLiteral(
                 "QPushButton {"
-                "  background-color: #efe6d2;"
-                "  color: #000000;"
-                "  border: 1px solid #c4b090;"
-                "  border-radius: 4px;"
+                "  background-color: %1;"
+                "  color: %2;"
+                "  border: 1px solid %3;"
+                "  border-radius: 6px;"
                 "  padding: 6px 8px;"
                 "  font-weight: 600;"
-                "  font-size: 12px;"
+                "  font-size: 14px;"
                 "}"
                 "QPushButton:checked {"
-                "  background-color: #d4b87a;"
-                "  border: 1px solid #a89050;"
+                "  background-color: %4;"
+                "  color: #1a120a;"
+                "  border: 1px solid %5;"
                 "}"
-                "QPushButton:hover { background-color: #e8dcc4; }"
-                "QPushButton:checked:hover { background-color: #cdb070; }"
-            ));
+                "QPushButton:hover { background-color: %6; color: %7; }"
+                "QPushButton:checked:hover { background-color: %5; color: #1a120a; }")
+                .arg(t.buttonBg().name(), t.text().name(), t.border().name(),
+                     t.accent().name(), t.accent().lighter(130).name(),
+                     t.hover().name(), t.selectionText().name()));
             m_categoryGroup->addButton(b, id);
             catRow->addWidget(b);
             return b;
         };
-        makeCat(tr("Библия"), CatBible)->setChecked(true);
+        auto *btnBible = makeCat(tr("Библия"), CatBible);
+        makeCat(tr("Стронг"), CatStrong);
+        makeCat(tr("Ключи"), CatKeys);
         makeCat(tr("Словари и справочники"), CatDict);
+        makeCat(tr("Энциклопедии"), CatEncyclopedia);
+        makeCat(tr("Симфония"), CatSymphony);
         makeCat(tr("Комментарии"), CatComment);
         makeCat(tr("Толкования"), CatExposition);
         makeCat(tr("Подстрочники"), CatInterlinear);
+        makeCat(tr("Сноски"), CatFootnotes);
         catRow->addStretch();
         layout->addLayout(catRow);
-        m_category = CatBible;
+
+        // Запомнить последнюю вкладку «Моя библиотека»
+        {
+            QSettings st(QSettings::IniFormat, QSettings::UserScope,
+                         QStringLiteral("StronexBible"), QStringLiteral("ui"));
+            const int saved = st.value(QStringLiteral("library/lastCategory"), CatBible).toInt();
+            QAbstractButton *btn = m_categoryGroup->button(saved);
+            if (btn) {
+                btn->setChecked(true);
+                m_category = saved;
+            } else {
+                btnBible->setChecked(true);
+                m_category = CatBible;
+            }
+        }
         connect(m_categoryGroup, &QButtonGroup::idClicked, this, [this](int id) {
             m_category = id;
+            QSettings st(QSettings::IniFormat, QSettings::UserScope,
+                         QStringLiteral("StronexBible"), QStringLiteral("ui"));
+            st.setValue(QStringLiteral("library/lastCategory"), id);
+            st.sync();
             refreshList();
         });
     }
 
     m_list = new QListWidget(this);
+    m_list->setFont(QFont(m_list->font().family(), 13));
     m_list->setAutoFillBackground(true);
     m_list->setSpacing(2);
     m_list->setUniformItemSizes(false);
-    {
-        QPalette lp = m_list->palette();
-        for (int gi = 0; gi < 3; ++gi) {
-            const auto g = static_cast<QPalette::ColorGroup>(gi);
-            lp.setColor(g, QPalette::Base, paper);
-            lp.setColor(g, QPalette::Text, black);
-            lp.setColor(g, QPalette::WindowText, black);
-            lp.setColor(g, QPalette::Window, paper);
-            lp.setColor(g, QPalette::HighlightedText, black);
-            lp.setColor(g, QPalette::Highlight, sel);
-        }
-        m_list->setPalette(lp);
-    }
 
-    // Чтобы CSS скролла не перебивала тема GTK/Mint — Fusion + стили на сам список
+    // Чтобы CSS скролла не перебивала тема GTK/Mint — Fusion + стили диалога
     if (QStyle *fusion = QStyleFactory::create(QStringLiteral("Fusion")))
         m_list->setStyle(fusion);
     m_list->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    m_list->setStyleSheet(QStringLiteral(
-        "QListWidget {"
-        "  background-color: #f7f0e0;"
-        "  color: #000000;"
-        "  border: 1px solid #c4b090;"
-        "  outline: 0;"
-        "  font-size: 13px;"
-        "}"
-        "QListWidget::item {"
-        "  background-color: #f7f0e0;"
-        "  color: #000000;"
-        "  padding: 10px 12px;"
-        "  min-height: 22px;"
-        "  border: none;"
-        "  border-bottom: 1px solid #e0d4bc;"
-        "}"
-        "QListWidget::item:selected {"
-        "  background-color: #e8d4a8;"
-        "  color: #000000;"
-        "}"
-        "QListWidget::item:hover {"
-        "  background-color: #efe4cc;"
-        "  color: #000000;"
-        "}"
-        "QScrollBar:vertical {"
-        "  background: #f0e6d0;"
-        "  width: 16px;"
-        "  margin: 0px;"
-        "  border: none;"
-        "}"
-        "QScrollBar::handle:vertical {"
-        "  background: #c4b090;"
-        "  min-height: 40px;"
-        "  border-radius: 6px;"
-        "  border: 1px solid #a89070;"
-        "  margin: 2px;"
-        "}"
-        "QScrollBar::handle:vertical:hover {"
-        "  background: #b09a78;"
-        "}"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
-        "  height: 0; width: 0; border: none; background: none;"
-        "}"
-        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {"
-        "  background: #f0e6d0;"
-        "}"
-        "QScrollBar:horizontal {"
-        "  background: #f0e6d0;"
-        "  height: 16px;"
-        "  margin: 0px;"
-        "  border: none;"
-        "}"
-        "QScrollBar::handle:horizontal {"
-        "  background: #c4b090;"
-        "  min-width: 40px;"
-        "  border-radius: 6px;"
-        "  border: 1px solid #a89070;"
-        "  margin: 2px;"
-        "}"
-        "QScrollBar::handle:horizontal:hover {"
-        "  background: #b09a78;"
-        "}"
-        "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {"
-        "  height: 0; width: 0; border: none; background: none;"
-        "}"
-        "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {"
-        "  background: #f0e6d0;"
-        "}"
-    ));
 
     layout->addWidget(m_list, 1);
+
+    // Скролл строго по одному пункту (книга)
+    m_list->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
+    m_list->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    auto *wheel = new OneItemWheelFilter(m_list, m_list);
+    m_list->viewport()->installEventFilter(wheel);
+
 
     m_infoLabel = new QLabel(this);
     m_infoLabel->setWordWrap(true);
@@ -313,14 +235,18 @@ ModuleManagerDialog::ModuleManagerDialog(ModuleManager *manager, QWidget *parent
     m_convertBtn = new QPushButton(tr("m.biblequote"), this);
     m_myBibleBtn = new QPushButton(tr("m.mybible"), this);
     m_myBibleBtn->setToolTip(tr("Импорт любого модуля MyBible (.SQLite3): Библия, словарь, симфония, комментарий"));
-    m_openBtn = new QPushButton(tr("Открыть выбранный"), this);
+    m_openBtn = new QPushButton(tr("Открыть"), this);
     m_deleteBtn = new QPushButton(tr("Удалить модуль"), this);
     auto *closeBtn = new QPushButton(tr("Закрыть"), this);
 
     btnLayout->addWidget(m_convertBtn);
     btnLayout->addWidget(m_myBibleBtn);
     btnLayout->addStretch();
-    btnLayout->addWidget(m_openBtn);
+    // «Открыть» только в «Моя библиотека», не в менеджере модулей
+    if (!managementMode)
+        btnLayout->addWidget(m_openBtn);
+    else
+        m_openBtn->hide();
     btnLayout->addWidget(m_deleteBtn);
     btnLayout->addWidget(closeBtn);
 
@@ -372,14 +298,24 @@ void ModuleManagerDialog::refreshList()
         QString catName;
         if (cat == CatBible)
             catName = QString::fromUtf8("Библия");
+        else if (cat == CatStrong)
+            catName = QString::fromUtf8("Стронг");
+        else if (cat == CatKeys)
+            catName = QString::fromUtf8("Ключи");
         else if (cat == CatDict)
             catName = QString::fromUtf8("Словарь / справочник");
+        else if (cat == CatEncyclopedia)
+            catName = QString::fromUtf8("Энциклопедия");
+        else if (cat == CatSymphony)
+            catName = QString::fromUtf8("Симфония");
         else if (cat == CatComment)
             catName = QString::fromUtf8("Комментарий");
         else if (cat == CatExposition)
             catName = QString::fromUtf8("Толкование");
         else if (cat == CatInterlinear)
             catName = QString::fromUtf8("Подстрочник");
+        else if (cat == CatFootnotes)
+            catName = QString::fromUtf8("Сноски");
         else
             catName = m->type();
         if (!tip.isEmpty())
@@ -387,15 +323,16 @@ void ModuleManagerDialog::refreshList()
         else
             tip = catName;
         item->setToolTip(tip);
-        item->setData(Qt::ForegroundRole, QBrush(QColor(0, 0, 0)));
-        item->setData(Qt::BackgroundRole, QBrush(QColor(0xf7, 0xf0, 0xe0)));
-        item->setForeground(QBrush(QColor(0, 0, 0)));
-        item->setBackground(QBrush(QColor(0xf7, 0xf0, 0xe0)));
+        item->setData(Qt::ForegroundRole, QBrush(QColor(0xf0, 0xe6, 0xd6)));
+        item->setData(Qt::BackgroundRole, QBrush(QColor(0x1e, 0x1a, 0x16)));
+        item->setForeground(QBrush(QColor(0xf0, 0xe6, 0xd6)));
+        item->setBackground(QBrush(QColor(0x1e, 0x1a, 0x16)));
         item->setSizeHint(QSize(item->sizeHint().width(), 36));
 
         if (!m_currentModuleName.isEmpty() && m->name() == m_currentModuleName) {
-            item->setData(Qt::BackgroundRole, QBrush(QColor(0xe0, 0xd0, 0xa0)));
-            item->setBackground(QBrush(QColor(0xe0, 0xd0, 0xa0)));
+            item->setData(Qt::BackgroundRole, QBrush(QColor(0x4a, 0x40, 0x34)));
+            item->setBackground(QBrush(QColor(0x4a, 0x40, 0x34)));
+            item->setForeground(QBrush(QColor(0xff, 0xf8, 0xe8)));
             QFont f = item->font();
             f.setBold(true);
             item->setFont(f);
@@ -422,6 +359,8 @@ void ModuleManagerDialog::refreshList()
                 what = tr("толкований");
             else if (m_category == CatInterlinear)
                 what = tr("подстрочников");
+            else if (m_category == CatFootnotes)
+                what = tr("сносок");
             else
                 what = tr("модулей");
             m_infoLabel->setText(tr("Нет установленных %1 в этой категории.\n"
@@ -435,6 +374,16 @@ void ModuleManagerDialog::refreshList()
     } else {
         m_infoLabel->setText(tr("Модулей: %1").arg(shown));
     }
+    // Шаг скролла = высота одной книги в списке
+    if (QScrollBar *vbar = m_list->verticalScrollBar()) {
+        int h = 36;
+        if (m_list->count() > 0) {
+            const QRect r = m_list->visualItemRect(m_list->item(0));
+            if (r.height() > 0)
+                h = r.height() + m_list->spacing();
+        }
+        vbar->setSingleStep(h);
+    }
     onSelectionChanged();
 }
 
@@ -443,33 +392,130 @@ int ModuleManagerDialog::classifyModule(Module *m)
     if (!m || !m->isValid())
         return CatAll;
 
-    const QString t = m->type().toLower();
-    const QString n = (m->name() + QLatin1Char(' ') + t).toLower();
+    const QString type = m->type().toLower().trimmed();
+    const QString name = m->name().toLower().trimmed();
 
-    // Подстрочники
-    if (t.contains(QLatin1String("interlinear")) || t.contains(QString::fromUtf8("подстроч"))
-        || n.contains(QLatin1String("interlinear")) || n.contains(QString::fromUtf8("подстроч"))
-        || (n.contains(QString::fromUtf8("иврит")) && n.contains(QString::fromUtf8("греч"))))
+    auto inType = [&](const QString &s) { return !s.isEmpty() && type.contains(s); };
+    auto inName = [&](const QString &s) { return !s.isEmpty() && name.contains(s); };
+
+    // ---- признаки по имени (главный критерий) ----
+    const bool nameDict =
+        inName(QString::fromUtf8("словарь")) || inName(QString::fromUtf8("словарн"))
+        || inName(QString::fromUtf8("заимствован")) || inName(QString::fromUtf8("редких слов"))
+        || inName(QLatin1String("dictionary"))
+        || inName(QString::fromUtf8("лексикон")) || inName(QLatin1String("lexicon"))
+        || inName(QString::fromUtf8("дворецк"));
+
+    const bool nameSymphony =
+        inName(QString::fromUtf8("симфон")) || inName(QLatin1String("symphony"))
+        || inName(QLatin1String("concord")) || inName(QString::fromUtf8("конкорданс"));
+
+    const bool nameEncyclopedia =
+        inName(QString::fromUtf8("энциклопед")) || inName(QLatin1String("encyclop"))
+        || (inName(QString::fromUtf8("библейск")) && inName(QString::fromUtf8("энцик")));
+
+    const bool nameStrong =
+        (inName(QLatin1String("strong")) || inName(QString::fromUtf8("стронг"))
+         || inName(QLatin1String("thayer")) || inName(QString::fromUtf8("тайер")))
+        && !nameSymphony;
+
+    const bool nameKeys =
+        inName(QString::fromUtf8("ключ")) || inName(QString::fromUtf8("лингвист"))
+        || inName(QString::fromUtf8("экзегет")) || inName(QLatin1String("rogers"))
+        || inName(QString::fromUtf8("роджерс")) || inName(QLatin1String("linguistic"))
+        || inName(QLatin1String("exeget")) || inName(QLatin1String("morpholog"))
+        || inName(QString::fromUtf8("морфолог"));
+
+    const bool nameComment =
+        inName(QString::fromUtf8("коммент")) || inName(QLatin1String("comment"));
+
+    const bool nameExposition =
+        inName(QString::fromUtf8("толкован")) || inName(QLatin1String("exposit"));
+
+    const bool nameInterlinear =
+        inName(QString::fromUtf8("подстроч")) || inName(QLatin1String("interlinear"));
+
+    const bool nameFootnote =
+        inName(QString::fromUtf8("сноск")) || inName(QLatin1String("footnote"))
+        || inName(QString::fromUtf8("аппарат")) || inName(QString::fromUtf8("критическ"));
+
+    // Перевод Библии — узко, без общего слова «перевод»
+    const bool nameBible =
+        !nameDict && !nameSymphony && !nameEncyclopedia && !nameKeys
+        && !nameFootnote && !nameInterlinear && !nameStrong
+        && !nameComment && !nameExposition
+        && (name.startsWith(QString::fromUtf8("библи"))
+            || name.startsWith(QLatin1String("bible"))
+            || inName(QString::fromUtf8("синодальн"))
+            || inName(QString::fromUtf8("синодальный"))
+            || inName(QString::fromUtf8("радостная весть"))
+            || inName(QString::fromUtf8("новый русский"))
+            || inName(QLatin1String("nrt")) || inName(QString::fromUtf8("нрт"))
+            || inName(QString::fromUtf8("кассиан"))
+            || inName(QString::fromUtf8("юбилейное"))
+            || inName(QString::fromUtf8("современный перевод"))
+            || inName(QString::fromUtf8("для нашей жизни")));
+
+    const bool typeDict =
+        inType(QLatin1String("dict")) || inType(QLatin1String("lexicon"))
+        || inType(QString::fromUtf8("словарь")) || inType(QString::fromUtf8("словар"));
+    const bool typeComment =
+        inType(QLatin1String("comment")) || inType(QString::fromUtf8("коммент"));
+    const bool typeBible =
+        type == QLatin1String("bible") || type == QLatin1String("text")
+        || type == QLatin1String("biblequote")
+        || (inType(QLatin1String("bible")) && !typeDict && !typeComment);
+
+    // ---- порядок приоритета ----
+    if (nameFootnote || inType(QLatin1String("footnote")) || inType(QString::fromUtf8("сноск"))
+        || inType(QLatin1String("apparatus")))
+        return CatFootnotes;
+
+    if (nameInterlinear || inType(QLatin1String("interlinear"))
+        || inType(QString::fromUtf8("подстроч")))
         return CatInterlinear;
 
-    // Толкования — отдельно от комментариев
-    if (t.contains(QString::fromUtf8("толкован")) || t.contains(QLatin1String("exposit"))
-        || t.contains(QLatin1String("interpret"))
-        || n.contains(QString::fromUtf8("толкован")) || n.contains(QLatin1String("exposit")))
-        return CatExposition;
+    if (nameKeys || inType(QString::fromUtf8("ключ")) || inType(QLatin1String("linguistic"))
+        || inType(QLatin1String("exeget")) || inType(QLatin1String("morph")))
+        return CatKeys;
 
-    if (m->isCommentary()
-        || n.contains(QString::fromUtf8("коммент")) || n.contains(QLatin1String("comment")))
-        return CatComment;
+    if (nameEncyclopedia || inType(QString::fromUtf8("энциклопед"))
+        || inType(QLatin1String("encyclop")))
+        return CatEncyclopedia;
 
-    if (m->isDictionary()
-        || n.contains(QString::fromUtf8("слов")) || n.contains(QLatin1String("dict"))
-        || n.contains(QString::fromUtf8("симфон")) || n.contains(QLatin1String("concord"))
-        || n.contains(QString::fromUtf8("справ")) || n.contains(QLatin1String("lexicon")))
+    if (nameSymphony || inType(QString::fromUtf8("симфон"))
+        || inType(QLatin1String("concord")) || inType(QString::fromUtf8("конкорданс")))
+        return CatSymphony;
+
+    if (nameStrong || type == QLatin1String("strong")
+        || inType(QLatin1String("strong")) || inType(QString::fromUtf8("стронг")))
+        return CatStrong;
+
+    if (nameDict || typeDict || inType(QString::fromUtf8("справ")))
         return CatDict;
 
-    if (m->isBibleText())
+    // «Библия…» по имени — даже если type=comment
+    if (nameBible)
         return CatBible;
+
+    if (nameExposition || inType(QString::fromUtf8("толкован"))
+        || inType(QLatin1String("exposit")))
+        return CatExposition;
+
+    if (nameComment || typeComment
+        || ((inType(QLatin1String("notes")) || type == QLatin1String("notes")) && !typeBible))
+        return CatComment;
+
+    if (typeBible)
+        return CatBible;
+
+    // isBibleText только если нет словарных/комментарных признаков
+    if (m->isBibleText() && !typeDict && !typeComment && !nameDict && !nameComment)
+        return CatBible;
+
+    // Непонятное справочное — в словари, не в Библию
+    if (typeDict || inType(QLatin1String("dict")))
+        return CatDict;
 
     return CatBible;
 }
@@ -534,7 +580,7 @@ void ModuleManagerDialog::onConvert()
 
     auto *detail = new QLabel(tr("Ожидание…"), &stepDlg);
     detail->setWordWrap(true);
-    detail->setStyleSheet(QStringLiteral("color:#666;"));
+    detail->setStyleSheet(QStringLiteral("color:%1;").arg(Theme::instance().muted().name()));
     lay->addWidget(detail);
 
     auto *log = new QTextEdit(&stepDlg);
@@ -746,46 +792,75 @@ void ModuleManagerDialog::onDeleteSelected()
 
 void ModuleManagerDialog::onConvertMyBible()
 {
-    const QString file = QFileDialog::getOpenFileName(
+    const QStringList files = QFileDialog::getOpenFileNames(
         this,
-        tr("Выберите модуль MyBible"),
+        tr("Выберите модули MyBible (можно несколько)"),
         QString(),
         tr("MyBible SQLite (*.SQLite3 *.sqlite3 *.sqlite *.db);;Все файлы (*)")
     );
-    if (file.isEmpty())
+    if (files.isEmpty())
         return;
 
     QProgressDialog prog(tr("Импорт MyBible…"), tr("Отмена"), 0, 100, this);
     prog.setWindowModality(Qt::WindowModal);
     prog.setMinimumDuration(0);
-    prog.setValue(5);
+    prog.setValue(1);
 
     connect(&m_converter, &Converter::progress, this, [&](int current, int total, const QString &status) {
         if (total > 0)
-            prog.setValue(10 + (current * 80) / total);
+            prog.setValue(qBound(0, (current * 90) / total, 90));
         prog.setLabelText(status);
         QCoreApplication::processEvents();
     });
 
     const QString outDir = m_manager->modulesPath();
-    auto result = m_converter.convertMyBible(file, outDir);
+    int installed = 0;
+    int failed = 0;
+    int entries = 0;
+    QStringList installedNames;
+    QStringList errors;
+
+    for (int i = 0; i < files.size(); ++i) {
+        prog.setLabelText(tr("Импорт %1 из %2: %3")
+                              .arg(i + 1)
+                              .arg(files.size())
+                              .arg(QFileInfo(files.at(i)).fileName()));
+        QCoreApplication::processEvents();
+
+        const auto result = m_converter.convertMyBible(files.at(i), outDir);
+        if (result.success) {
+            ++installed;
+            entries += result.versesConverted;
+            installedNames << result.detectedName;
+        } else {
+            ++failed;
+            errors << QStringLiteral("%1: %2")
+                          .arg(QFileInfo(files.at(i)).fileName(),
+                               result.message.isEmpty() ? tr("импорт не удался") : result.message);
+        }
+        prog.setValue(((i + 1) * 100) / files.size());
+    }
 
     prog.setValue(100);
-    if (!result.success) {
+    if (installed == 0) {
         QMessageBox::warning(this, tr("m.mybible"),
-                             result.message.isEmpty() ? tr("Импорт не удался.") : result.message);
+                             errors.isEmpty() ? tr("Импорт не удался.") : errors.join(QStringLiteral("\n")));
         return;
     }
 
-    QMessageBox::information(
-        this, tr("m.mybible"),
-        tr("Модуль «%1» установлен.\nКниг (букв): %2\nСтатей: %3")
-            .arg(result.detectedName)
-            .arg(result.booksConverted)
-            .arg(result.versesConverted));
+    QString summary = tr("Установлено модулей: %1\nВсего статей: %2")
+                          .arg(installed)
+                          .arg(entries);
+    if (!installedNames.isEmpty())
+        summary += QStringLiteral("\n\n") + installedNames.join(QStringLiteral("\n"));
+    if (failed > 0)
+        summary += QStringLiteral("\n\n") + tr("Не удалось: %1\n").arg(failed)
+                   + errors.join(QStringLiteral("\n"));
 
-    if (!result.detectedName.isEmpty())
-        m_currentModuleName = result.detectedName;
+    QMessageBox::information(this, tr("m.mybible"), summary);
+
+    if (!installedNames.isEmpty())
+        m_currentModuleName = installedNames.first();
     refreshList();
 }
 

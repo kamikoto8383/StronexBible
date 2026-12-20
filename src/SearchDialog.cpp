@@ -1,0 +1,560 @@
+#include "SearchDialog.h"
+#include "ModuleManager.h"
+#include "Module.h"
+#include "Theme.h"
+
+#include <QLineEdit>
+#include <QRadioButton>
+#include <QCheckBox>
+#include <QPushButton>
+#include <QListWidget>
+#include <QLabel>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QSplitter>
+#include <QTextBrowser>
+#include <QTextCursor>
+#include <QApplication>
+#include <QPalette>
+#include <QVector>
+#include <QSettings>
+#include <QDir>
+#include <QTimer>
+#include <QEvent>
+#include <QMouseEvent>
+#include <QRegularExpression>
+
+static QSettings &searchSettings()
+{
+    static QSettings *s = nullptr;
+    if (!s) {
+        const QString dir = QDir::homePath() + QStringLiteral("/.config/bibleapp");
+        QDir().mkpath(dir);
+        s = new QSettings(dir + QStringLiteral("/ui.ini"), QSettings::IniFormat);
+        s->setFallbacksEnabled(false);
+    }
+    return *s;
+}
+
+static QString plainFromHtml(QString s)
+{
+    static const QRegularExpression reBr(QStringLiteral("<\\s*br\\s*/?\\s*>"),
+                                         QRegularExpression::CaseInsensitiveOption);
+    s.replace(reBr, QStringLiteral("\n"));
+    static const QRegularExpression reTags(QStringLiteral("<[^>]+>"));
+    s.replace(reTags, QStringLiteral(" "));
+    s.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "));
+    s.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+    s.replace(QStringLiteral("&lt;"), QStringLiteral("<"));
+    s.replace(QStringLiteral("&gt;"), QStringLiteral(">"));
+    s.replace(QStringLiteral("&quot;"), QStringLiteral("\""));
+    s.replace(QStringLiteral("&#39;"), QStringLiteral("'"));
+    s.replace(QChar(0x00A0), QLatin1Char(' '));
+    // Номера Стронга (H430, G26 и т.п.) в тексте не показываем
+    static const QRegularExpression reStrong(
+        QStringLiteral("\\b[GHgh]\\s*\\d{1,5}[a-z]?\\b"));
+    s.replace(reStrong, QString());
+    s = s.simplified();
+    s.remove(QStringLiteral(" ,"));
+    s.remove(QStringLiteral(" ."));
+    return s;
+}
+
+static QString bookKey(const QString &s)
+{
+    QString r = s.toLower();
+    r.replace(QChar(0x0451), QChar(0x0435)); // ё -> е
+    r.remove(QRegularExpression(QStringLiteral("[\\s.\\-–—]")));
+    return r;
+}
+
+static QString resultBookLabel(const Module *m, int bookId)
+{
+    QString abbr;
+    int canon = m->canonicalBookNumber(bookId);
+    if (canon < 1)
+        canon = bookId;
+    if (canon >= 1 && canon <= 66)
+        abbr = Module::bookAbbr(canon);
+    if (abbr.isEmpty() || abbr == QString::number(canon))
+        abbr = m->bookNameById(bookId);
+    return abbr;
+}
+
+SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *parent)
+    : QDialog(parent)
+    , m_manager(manager)
+    , m_current(current)
+{
+    setWindowTitle(QString::fromUtf8("Поиск по Библии"));
+    // Самостоятельное окно: можно свернуть, развернуть и закрыть.
+    setWindowFlags(Qt::Window | Qt::WindowMinimizeButtonHint
+                   | Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint);
+    setModal(false);
+    setMinimumSize(760, 440);
+    resize(1040, 660);
+
+    // Палитра и стиль по текущей теме приложения
+    {
+        QPalette pal = palette();
+        const Theme &t = Theme::instance();
+        for (int gi = 0; gi < 3; ++gi) {
+            const auto g = static_cast<QPalette::ColorGroup>(gi);
+            pal.setColor(g, QPalette::Window, t.window());
+            pal.setColor(g, QPalette::Base, t.base());
+            pal.setColor(g, QPalette::AlternateBase, t.hover());
+            pal.setColor(g, QPalette::Text, t.text());
+            pal.setColor(g, QPalette::WindowText, t.text());
+            pal.setColor(g, QPalette::ButtonText, t.text());
+            pal.setColor(g, QPalette::BrightText, t.selectionText());
+            pal.setColor(g, QPalette::Button, t.buttonBg());
+            pal.setColor(g, QPalette::Highlight, t.selection());
+            pal.setColor(g, QPalette::HighlightedText, t.selectionText());
+        }
+        setPalette(pal);
+        setAutoFillBackground(true);
+    }
+
+    const Theme &th = Theme::instance();
+    QString css = th.dialogStyleSheet();
+    // Увеличенный шрифт для окна поиска
+    css += QStringLiteral(
+               "QDialog { font-size: 15px; }"
+               "QLabel { font-size: 15px; }"
+               "QLineEdit { font-size: 17px; padding: 6px 8px; }"
+               "QPushButton { font-size: 14px; padding: 7px 16px; }"
+               "QRadioButton, QCheckBox { font-size: 14px; spacing: 6px; }"
+               "QListWidget { font-size: 15px; }"
+               "QListWidget::item { padding: 9px 10px; }"
+               "QTextBrowser { background-color: %1; color: %2;"
+               "  border: 1px solid %3; border-radius: 6px; padding: 8px;"
+               "  font-size: 16px; }")
+               .arg(th.base().name(), th.text().name(), th.border().name());
+    setStyleSheet(css);
+
+    auto *layout = new QVBoxLayout(this);
+    layout->setSpacing(8);
+
+    auto *queryRow = new QHBoxLayout;
+    queryRow->addWidget(new QLabel(QString::fromUtf8("Слово, фраза или ссылка:"), this));
+    m_query = new QLineEdit(this);
+    m_query->setClearButtonEnabled(true);
+    m_query->setPlaceholderText(QString::fromUtf8(
+        "Например: любовь, «ибо так возлюбил» или Ин 3:16"));
+    queryRow->addWidget(m_query, 1);
+    m_searchBtn = new QPushButton(QString::fromUtf8("Найти"), this);
+    m_searchBtn->setDefault(true);
+    queryRow->addWidget(m_searchBtn);
+    layout->addLayout(queryRow);
+
+    auto *scopeBox = new QWidget(this);
+    auto *scopeLay = new QHBoxLayout(scopeBox);
+    scopeLay->setContentsMargins(0, 0, 0, 0);
+    scopeLay->setSpacing(14);
+    m_scopeModule = new QRadioButton(QString::fromUtf8("Искать в модуле"), scopeBox);
+    m_scopeAll = new QRadioButton(QString::fromUtf8("Искать во всех модулях"), scopeBox);
+    m_scopeBible = new QRadioButton(QString::fromUtf8("Искать в библейских модулях"), scopeBox);
+    m_scopeModule->setChecked(true);
+    scopeLay->addWidget(m_scopeModule);
+    scopeLay->addWidget(m_scopeAll);
+    scopeLay->addWidget(m_scopeBible);
+    scopeLay->addStretch(1);
+    layout->addWidget(scopeBox);
+
+    auto *optionsRow = new QHBoxLayout;
+    m_wholePhrase = new QCheckBox(QString::fromUtf8("Искать фразу целиком (слова подряд)"), this);
+    m_caseSensitive = new QCheckBox(QString::fromUtf8("Искать с учётом регистра"), this);
+    optionsRow->addWidget(m_wholePhrase);
+    optionsRow->addSpacing(14);
+    optionsRow->addWidget(m_caseSensitive);
+    optionsRow->addStretch(1);
+    layout->addLayout(optionsRow);
+
+    const QString curName = (m_current && m_current->isValid())
+        ? m_current->name() : QString::fromUtf8("модуль не выбран");
+    m_currentLabel = new QLabel(QString::fromUtf8("Текущий модуль: %1").arg(curName), this);
+    m_currentLabel->setStyleSheet(QStringLiteral("color:%1;").arg(th.muted().name()));
+    layout->addWidget(m_currentLabel);
+
+    m_status = new QLabel(this);
+    m_status->setStyleSheet(QStringLiteral("color:%1;").arg(th.muted().name()));
+    layout->addWidget(m_status);
+
+    // Список найденных мест и соседняя панель просмотра.
+    auto *splitter = new QSplitter(Qt::Horizontal, this);
+    splitter->setChildrenCollapsible(false);
+
+    auto *leftPanel = new QWidget(splitter);
+    auto *leftLay = new QVBoxLayout(leftPanel);
+    leftLay->setContentsMargins(0, 0, 0, 0);
+    leftLay->setSpacing(4);
+    leftLay->addWidget(new QLabel(QString::fromUtf8("Найденные места"), leftPanel));
+    m_results = new QListWidget(leftPanel);
+    m_results->setAlternatingRowColors(true);
+    m_results->setWordWrap(true);
+    leftLay->addWidget(m_results, 1);
+
+    auto *rightPanel = new QWidget(splitter);
+    auto *rightLay = new QVBoxLayout(rightPanel);
+    rightLay->setContentsMargins(0, 0, 0, 0);
+    rightLay->setSpacing(4);
+    rightLay->addWidget(new QLabel(QString::fromUtf8("Просмотр места"), rightPanel));
+    m_preview = new QTextBrowser(rightPanel);
+    m_preview->setReadOnly(true);
+    m_preview->setOpenLinks(false);
+    m_preview->setToolTip(QString::fromUtf8(
+        "Кликните по тексту, чтобы открыть это место в основном окне."));
+    m_preview->viewport()->setCursor(Qt::PointingHandCursor);
+    m_preview->viewport()->installEventFilter(this);
+    m_preview->setPlainText(QString::fromUtf8(
+        "Выберите место в списке слева — здесь появится текст.\n"
+        "Кликните по этому тексту, чтобы открыть место в основном окне."));
+    rightLay->addWidget(m_preview, 1);
+
+    splitter->addWidget(leftPanel);
+    splitter->addWidget(rightPanel);
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes(QList<int>() << 520 << 520);
+    layout->addWidget(splitter, 1);
+
+    auto *btnRow = new QHBoxLayout;
+    auto *gotoBtn = new QPushButton(QString::fromUtf8("Открыть в основном окне"), this);
+    gotoBtn->setEnabled(false);
+    auto *closeBtn = new QPushButton(QString::fromUtf8("Закрыть"), this);
+    btnRow->addStretch(1);
+    btnRow->addWidget(gotoBtn);
+    btnRow->addWidget(closeBtn);
+    layout->addLayout(btnRow);
+
+    connect(m_searchBtn, &QPushButton::clicked, this, &SearchDialog::runSearch);
+    connect(m_query, &QLineEdit::returnPressed, this, &SearchDialog::runSearch);
+    connect(m_query, &QLineEdit::textChanged, this, [this](const QString &t) {
+        if (t.trimmed().isEmpty())
+            runSearch();
+    });
+    connect(closeBtn, &QPushButton::clicked, this, &QDialog::reject);
+    connect(gotoBtn, &QPushButton::clicked, this, &SearchDialog::onActivate);
+    connect(m_results, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *) { onActivate(); });
+    connect(m_results, &QListWidget::currentItemChanged, this,
+            [this, gotoBtn](QListWidgetItem *cur, QListWidgetItem *) {
+                gotoBtn->setEnabled(cur && cur->data(Qt::UserRole).isValid());
+                updatePreview();
+            });
+
+    restoreSearchState();
+    m_query->setFocus();
+}
+
+void SearchDialog::setCurrentModule(Module *current)
+{
+    m_current = current;
+    if (!m_currentLabel)
+        return;
+    const QString curName = (m_current && m_current->isValid())
+        ? m_current->name() : QString::fromUtf8("модуль не выбран");
+    m_currentLabel->setText(QString::fromUtf8("Текущий модуль: %1").arg(curName));
+}
+
+void SearchDialog::saveSearchState()
+{
+    QSettings &st = searchSettings();
+    const QString q = m_query ? m_query->text().trimmed() : QString();
+    if (q.isEmpty())
+        return;
+    st.setValue(QStringLiteral("search/query"), q);
+    QString scope = QStringLiteral("module");
+    if (m_scopeAll && m_scopeAll->isChecked())
+        scope = QStringLiteral("all");
+    else if (m_scopeBible && m_scopeBible->isChecked())
+        scope = QStringLiteral("bible");
+    st.setValue(QStringLiteral("search/scope"), scope);
+    st.setValue(QStringLiteral("search/case"), m_caseSensitive && m_caseSensitive->isChecked());
+    st.setValue(QStringLiteral("search/wholePhrase"), m_wholePhrase && m_wholePhrase->isChecked());
+    st.sync();
+}
+
+void SearchDialog::restoreSearchState()
+{
+    QSettings &st = searchSettings();
+    const QString scope = st.value(QStringLiteral("search/scope"), QStringLiteral("module")).toString();
+    if (scope == QLatin1String("all") && m_scopeAll)
+        m_scopeAll->setChecked(true);
+    else if (scope == QLatin1String("bible") && m_scopeBible)
+        m_scopeBible->setChecked(true);
+    else if (m_scopeModule)
+        m_scopeModule->setChecked(true);
+    if (m_caseSensitive)
+        m_caseSensitive->setChecked(st.value(QStringLiteral("search/case"), false).toBool());
+    if (m_wholePhrase)
+        m_wholePhrase->setChecked(st.value(QStringLiteral("search/wholePhrase"), false).toBool());
+    const QString q = st.value(QStringLiteral("search/query")).toString();
+    if (!q.isEmpty() && m_query) {
+        m_query->setText(q);
+        // Показываем прошлый результат поиска при открытии окна.
+        QTimer::singleShot(0, this, [this]() { runSearch(); });
+    }
+}
+
+bool SearchDialog::parseReference(const QString &q, QString *bookOut, int *chapterOut,
+                                  int *verseOut, int *verseEndOut)
+{
+    static const QRegularExpression re(QStringLiteral(
+        "^\\s*((?:[1-3]\\s*)?[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё.\\-\\s]*?)\\s+(\\d+)"
+        "(?:\\s*[:.,]\\s*(\\d+)(?:\\s*[-–—]\\s*(\\d+))?)?\\s*$"));
+    const auto m = re.match(q);
+    if (!m.hasMatch())
+        return false;
+    *bookOut = m.captured(1).trimmed();
+    *chapterOut = m.captured(2).toInt();
+    *verseOut = m.captured(3).toInt();
+    *verseEndOut = m.captured(4).toInt();
+    if (*verseEndOut < *verseOut)
+        *verseEndOut = *verseOut;
+    return !bookOut->isEmpty() && *chapterOut > 0;
+}
+
+int SearchDialog::findBookForAlias(const Module *mod, const QString &alias)
+{
+    if (!mod)
+        return -1;
+    const QString a = bookKey(alias);
+    if (a.isEmpty())
+        return -1;
+    int bestId = -1;
+    int bestScore = -1;
+    for (const BookInfo &bi : mod->books()) {
+        const QString fullK = bookKey(bi.fullName);
+        const QString shortK = bookKey(bi.shortName);
+        QString abbrK;
+        const int canon = mod->canonicalBookNumber(bi.id);
+        if (canon >= 1 && canon <= 66)
+            abbrK = bookKey(Module::bookAbbr(canon));
+        int score = -1;
+        if ((!abbrK.isEmpty() && abbrK == a) || fullK == a || shortK == a)
+            score = 3;
+        else if (a.size() >= 2
+                 && ((!abbrK.isEmpty() && abbrK.startsWith(a))
+                     || fullK.startsWith(a) || shortK.startsWith(a)))
+            score = 2;
+        else if (a.size() >= 3 && (fullK.contains(a) || shortK.contains(a)))
+            score = 1;
+        if (score > bestScore) {
+            bestScore = score;
+            bestId = bi.id;
+        }
+    }
+    return bestId;
+}
+
+bool SearchDialog::eventFilter(QObject *watched, QEvent *event)
+{
+    if (m_preview && watched == m_preview->viewport()
+        && event->type() == QEvent::MouseButtonRelease) {
+        auto *me = static_cast<QMouseEvent *>(event);
+        if (me->button() == Qt::LeftButton) {
+            onActivate();
+            return true;
+        }
+    }
+    return QDialog::eventFilter(watched, event);
+}
+
+void SearchDialog::updatePreview()
+{
+    if (!m_preview)
+        return;
+    auto *it = m_results ? m_results->currentItem() : nullptr;
+    if (!it || !it->data(Qt::UserRole).isValid()) {
+        m_preview->setPlainText(QString::fromUtf8(
+            "Выберите место в списке слева — здесь появится текст.\n"
+            "Кликните по этому тексту, чтобы открыть место в основном окне."));
+        return;
+    }
+    Module *mod = reinterpret_cast<Module *>(it->data(Qt::UserRole).toULongLong());
+    const int book = it->data(Qt::UserRole + 1).toInt();
+    const int chapter = it->data(Qt::UserRole + 2).toInt();
+    const int verse = it->data(Qt::UserRole + 3).toInt();
+    if (!mod || !mod->isValid())
+        return;
+    const QString abbr = resultBookLabel(mod, book);
+    const QString header = QString::fromUtf8("%1 · %2 %3:%4")
+                               .arg(mod->name(), abbr).arg(chapter).arg(verse);
+    QString text = plainFromHtml(mod->getVerseText(book, chapter, verse));
+    if (text.isEmpty())
+        text = QString::fromUtf8("Текст места не найден.");
+    const Theme &th = Theme::instance();
+    QString body = text.toHtmlEscaped();
+    body.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+    m_preview->setHtml(QStringLiteral(
+        "<div style='color:%1; font-weight:700; margin-bottom:6px;'>%2</div>"
+        "<div style='line-height:1.5;'>%3</div>")
+        .arg(th.muted().name(), header.toHtmlEscaped(), body));
+    m_preview->moveCursor(QTextCursor::Start);
+}
+
+void SearchDialog::runSearch()
+{
+    const QString q = m_query->text().trimmed();
+    if (q.isEmpty()) {
+        m_status->setText(QString::fromUtf8("Введите слово или фразу для поиска."));
+        m_results->clear();
+        m_target = SearchTarget();
+        if (m_preview)
+            m_preview->setPlainText(QString::fromUtf8(
+                "Выберите место в списке слева — здесь появится текст.\n"
+                "Кликните по этому тексту, чтобы открыть место в основном окне."));
+        return;
+    }
+    if (!m_manager) {
+        m_status->setText(QString::fromUtf8("Менеджер модулей недоступен."));
+        return;
+    }
+
+    saveSearchState();
+
+    QVector<Module *> mods;
+    if (m_scopeModule && m_scopeModule->isChecked()) {
+        if (m_current && m_current->isValid())
+            mods.append(m_current);
+    } else if (m_scopeBible && m_scopeBible->isChecked()) {
+        for (Module *m : m_manager->modules())
+            if (m && m->isValid() && m->isBibleText())
+                mods.append(m);
+    } else {
+        for (Module *m : m_manager->modules())
+            if (m && m->isValid())
+                mods.append(m);
+    }
+    if (mods.isEmpty()) {
+        m_status->setText(QString::fromUtf8("Нет подходящих модулей для поиска."));
+        m_results->clear();
+        return;
+    }
+
+    m_results->clear();
+    m_status->setText(QString::fromUtf8("Идёт поиск…"));
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+
+    const bool cs = m_caseSensitive && m_caseSensitive->isChecked();
+    const bool exact = m_wholePhrase && m_wholePhrase->isChecked();
+    const int perModule = 300;
+    const int totalCap = 1000;
+    int total = 0;
+    int modsHit = 0;
+    bool capped = false;
+    m_results->setUpdatesEnabled(false);
+
+    auto addHit = [&](Module *m, const SearchHit &h, const QString &hlQuery) -> bool {
+        const QString abbr = resultBookLabel(m, h.book);
+        const QString place = QString::fromUtf8("%1 %2:%3").arg(abbr).arg(h.chapter).arg(h.verse);
+        const QString label = QString::fromUtf8("%1 · %2 — %3").arg(m->name(), place, h.snippet);
+        auto *it = new QListWidgetItem(label, m_results);
+        it->setData(Qt::UserRole,
+                    static_cast<qulonglong>(reinterpret_cast<quintptr>(m)));
+        it->setData(Qt::UserRole + 1, h.book);
+        it->setData(Qt::UserRole + 2, h.chapter);
+        it->setData(Qt::UserRole + 3, h.verse);
+        it->setData(Qt::UserRole + 4, hlQuery);
+        it->setData(Qt::UserRole + 5, place);
+        it->setToolTip(QString::fromUtf8("%1\n%2").arg(m->name(), place));
+        ++total;
+        return total >= totalCap;
+    };
+
+    // Ссылка с сокращением книги: «Ин 3:16», «1 Кор 13:4», «Пс 22».
+    QString refBook;
+    int refChapter = 0;
+    int refVerse = 0;
+    int refVerseEnd = 0;
+    bool refMatched = false;
+    if (parseReference(q, &refBook, &refChapter, &refVerse, &refVerseEnd)) {
+        for (Module *m : mods) {
+            if (capped)
+                break;
+            const int bookId = findBookForAlias(m, refBook);
+            if (bookId < 0)
+                continue;
+            QVector<int> verses;
+            if (refVerse > 0) {
+                for (int v = refVerse; v <= refVerseEnd; ++v)
+                    verses.append(v);
+            } else {
+                verses = m->verseNumbers(bookId, refChapter);
+            }
+            int perMod = 0;
+            bool added = false;
+            for (int v : verses) {
+                QString text = plainFromHtml(m->getVerseText(bookId, refChapter, v));
+                if (text.isEmpty())
+                    continue;
+                SearchHit h;
+                h.book = bookId;
+                h.chapter = refChapter;
+                h.verse = v;
+                h.bookName = m->bookNameById(bookId);
+                h.snippet = text.length() > 140 ? text.left(137) + QStringLiteral("…") : text;
+                if (addHit(m, h, QString())) {
+                    capped = true;
+                    added = true;
+                    break;
+                }
+                added = true;
+                if (++perMod >= perModule)
+                    break;
+            }
+            if (added) {
+                refMatched = true;
+                ++modsHit;
+            }
+        }
+    }
+
+    if (!refMatched) {
+        for (Module *m : mods) {
+            const auto hits = m->search(q, perModule, cs, exact);
+            if (hits.isEmpty())
+                continue;
+            ++modsHit;
+            for (const auto &h : hits) {
+                if (addHit(m, h, q)) {
+                    capped = true;
+                    break;
+                }
+            }
+            if (capped)
+                break;
+        }
+    }
+
+    m_results->setUpdatesEnabled(true);
+    QApplication::restoreOverrideCursor();
+
+    if (total == 0) {
+        m_status->setText(QString::fromUtf8("Ничего не найдено (модулей: %1).").arg(mods.size()));
+    } else if (refMatched) {
+        m_status->setText(QString::fromUtf8("Найдено по ссылке: %1.").arg(total));
+    } else if (capped) {
+        m_status->setText(QString::fromUtf8(
+            "Показано %1 результатов — достигнут предел. Уточните запрос.").arg(total));
+    } else {
+        m_status->setText(QString::fromUtf8("Найдено %1 в %2 модулях (из %3).")
+                              .arg(total).arg(modsHit).arg(mods.size()));
+    }
+    if (m_results->count() > 0)
+        m_results->setCurrentRow(0);
+    updatePreview();
+}
+
+void SearchDialog::onActivate()
+{
+    auto *it = m_results ? m_results->currentItem() : nullptr;
+    if (!it || !it->data(Qt::UserRole).isValid())
+        return;
+    m_target.module = reinterpret_cast<Module *>(it->data(Qt::UserRole).toULongLong());
+    m_target.book = it->data(Qt::UserRole + 1).toInt();
+    m_target.chapter = it->data(Qt::UserRole + 2).toInt();
+    m_target.verse = it->data(Qt::UserRole + 3).toInt();
+    m_target.query = it->data(Qt::UserRole + 4).toString();
+    emit navigateRequested(m_target);
+}

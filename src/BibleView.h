@@ -2,6 +2,9 @@
 #define BIBLEVIEW_H
 
 #include <QWidget>
+#include <QStringList>
+class QHBoxLayout;
+class QResizeEvent;
 #include "Module.h"
 
 class QComboBox;
@@ -37,6 +40,21 @@ public:
     void restoreContentSplitter();
     void setActiveHighlight(bool active);
     bool isActiveHighlight() const { return m_activeHighlight; }
+    /** Крестик и «+» на шапке панели (управление числом окон). */
+    void setPanelChrome(bool canClose, bool canAdd);
+    QWidget *sidePanelWidget() const { return m_sidePanel; }
+    int textTopOffset() const;
+    /** Перекрасить панель под текущую тему (светлую / тёмную). */
+    void applyTheme();
+    /** Закладки текущего модуля (меню «Закладки»). Формат: book|chapter|label|snippet */
+    QStringList bookmarkEntries() const;
+    void activateBookmark(int index);
+    void clearBookmarksForCurrentModule();
+    /** Подсветить и прокрутить к найденному слову после goTo(). */
+    void highlightSearchHit(const QString &query, int verse);
+    /** Записать текущее место чтения в историю (для словарей, энциклопедий). */
+    void recordHistoryPlace();
+    void refreshHistoryList();
 
     // Синхронный скролл: доля 0.0–1.0
     double scrollRatio() const;
@@ -45,15 +63,32 @@ public:
 
 signals:
     void requestLoadModule();
+    void requestClosePanel();
+    void requestAddPanel();
+    void requestActivatePanel();
+    void historyChanged();
+    void requestSearch();
+    /** Открыть запись истории: нужный модуль и место в нём. */
+    void requestOpenHistory(const QString &moduleName, int book, int chapter, int verse);
+    /** Открыть ссылку (книга/глава/стих) в синодальном переводе активного окна */
+    void requestOpenReference(int canonBook, const QString &bookName, int chapter, int verse);
     void verseChanged(int book, int chapter, int verse);
     void scrollRatioChanged(double ratio);
 
 public slots:
     void goTo(int book, int chapter, int verse = 1);
+    /** Перейти к месту и прокрутить так, чтобы стих был вверху. */
+    void goToVerseAtTop(int book, int chapter, int verse);
+    void scrollVerseToTop(int verse);
+    void showWordInfo(const QString &html);
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
     bool eventFilter(QObject *obj, QEvent *event) override;
+
+    void updateNavCompactMode();
 
 private slots:
     void onBookChanged(int index);
@@ -62,9 +97,6 @@ private slots:
     void refillVerseCombo(int selectVerse = 1);
     void fillChapterCombo(int book, int selectChapter);
     void fillVerseCombo(int book, int chapter, int selectVerse);
-    void onSearch();
-    void onSearchResultClicked();
-    void onClearSearchResults();
     void onFontBigger();
     void onFontSmaller();
     void populateFontCombo();
@@ -76,27 +108,32 @@ private slots:
     void revealTextSnippet(const QString &snippet);
     void scrollToSearchMatch(const QString &query, int verse);
     void revealParallelVerse(int book, int chapter, int verse);
-    void onBookmarkClicked();
-    void onRemoveBookmark();
-    void onClearBookmarks();
+    /** Фон активного стиха при лупе: бледно-оранжевый, без прыжка скролла. */
+    void markActiveVerseSoft(int verse);
+    void clearLupaMark();
+    void clearSearchHighlight(bool reloadChapter = false);
     void onHistoryClicked();
     void onClearHistory();
     void onAnchorClicked(const QUrl &url);
+    void showVerseMenu(int book, int chapter, int verse);
+    void onToggleStrongNums(bool on);
+    void onToggleGreekText(bool on);
+    void onToggleParagraphs(bool on);
+    void onToggleLupa(bool on);
+    void showParagraphAnalysis(int book, int chapter, int vFrom, int vTo);
 
 private:
     void loadChapter();
+    void reloadChapterPreservingScroll();
+    void updateFeatureButtons(bool strong, bool greek, bool paragraphs, bool lupa);
     static QString highlightTerms(const QString &escapedText, const QString &query);
     void applyTextStyle();
-    void showParallelForCurrent();
+    void refreshPanelChromeStyle();
     void showParallelsForVerse(int book, int chapter, int verse);
-    void loadBookmarks();
-    void saveBookmarks();
-    void refreshBookmarkList();
     QString bookmarkKey() const;
     void addHistoryEntry(int book, int chapter, int verse);
     void loadHistory();
     void saveHistory();
-    void refreshHistoryList();
 
     Module *m_module = nullptr;
     int m_fontSize = 13;
@@ -106,7 +143,13 @@ private:
     int m_currentChapter = 1;
     int m_currentVerse = 1;
     bool m_blockSettingsSave = false;
+    bool m_showStrongNums = false;
+    bool m_showGreekText = true;
+    bool m_showParagraphs = false;
+    bool m_showLupa = false;
+    int m_lupaActiveVerse = 0; // стих с бледно-оранжевым фоном после лупы
     QString m_lastSearchQuery;
+    int m_searchGen = 0; // отмена отложенных scrollToSearchMatch
     int m_highlightVerse = 0;
     QString m_pendingSnippet;
 
@@ -114,23 +157,33 @@ private:
     QComboBox *m_chapterCombo = nullptr;
     QComboBox *m_verseCombo = nullptr;
     QLabel *m_chapterLabel = nullptr;
+    QLabel *m_bookNavLabel = nullptr;
+    QLabel *m_chapterNavLabel = nullptr;
+    QLabel *m_verseNavLabel = nullptr;
+    QLabel *m_fontNavLabel = nullptr;
+    QHBoxLayout *m_navRow1Lay = nullptr;
+    QHBoxLayout *m_navRow2Lay = nullptr;
+    QWidget *m_navRow2Widget = nullptr;
+    bool m_navCompact = false;
     QLabel *m_moduleLabel = nullptr;
     QLabel *m_activeBanner = nullptr;
     QTextBrowser *m_textView = nullptr;
     QSplitter *m_contentSplitter = nullptr;
     QPushButton *m_loadBtn = nullptr;
+    QPushButton *m_closeBtn = nullptr;
+    QPushButton *m_addBtn = nullptr;
     QPushButton *m_prevBtn = nullptr;
     QPushButton *m_nextBtn = nullptr;
-    QLineEdit *m_searchEdit = nullptr;
-    QListWidget *m_searchResults = nullptr;
-    QListWidget *m_parallelList = nullptr;
-    QListWidget *m_bookmarkList = nullptr;
+    QPushButton *m_strongBtn = nullptr;
+    QPushButton *m_greekBtn = nullptr;
+    QPushButton *m_paraBtn = nullptr;
+    QPushButton *m_lupaBtn = nullptr;
+    QPushButton *m_searchBtn = nullptr;
     QListWidget *m_historyList = nullptr;
     QLabel *m_fontLabel = nullptr;
     QFontComboBox *m_fontCombo = nullptr;
-    QTabWidget *m_sideTabs = nullptr;
+    QWidget *m_sidePanel = nullptr;
     WordInfoWindow *m_wordWindow = nullptr;
-    void showWordInfo(const QString &html);
 };
 
 #endif

@@ -4,15 +4,19 @@
 #include <QMainWindow>
 #include <QSettings>
 #include <QVector>
+#include <QPointer>
+class QVBoxLayout;
 #include "ModuleManager.h"
 
 class QLabel;
+class QTimer;
 class QPushButton;
 class QSplitter;
 class QAction;
 class QActionGroup;
 class BibleView;
 class Module;
+class SearchDialog;
 
 class MainWindow : public QMainWindow
 {
@@ -52,13 +56,28 @@ private:
     void saveSettings();
     void wireView(BibleView *view);
     void applyPanelVisibility();
+    void equalizeSplitterSizes();
+    void closePanel(BibleView *view);
+    void addPanel();
+    void updatePanelChrome();
     QString panelKey(int index) const;
     int indexOfView(BibleView *view) const;
     void storeSplitterSizes();
+    void updateSplitRatioIndicator();
     void applySplitterSizes();
+    void updateSidePanelTopOffset();
 
     QWidget *m_centralRoot = nullptr;
     QSplitter *m_splitter = nullptr;
+    QSplitter *m_outerSplitter = nullptr;
+    QWidget *m_sideHost = nullptr;
+    QVBoxLayout *m_sideHostLayout = nullptr;
+    QAction *m_sidePanelAction = nullptr;
+    bool m_sidePanelVisible = true;
+    void attachSidePanelFor(BibleView *view);
+    void openSearchDialog(BibleView *view);
+    void openHistoryEntry(BibleView *view, const QString &moduleName, int book, int chapter, int verse);
+    QPointer<SearchDialog> m_searchDialog;
     QVector<BibleView *> m_views;
     int m_panelCount = 2;
 
@@ -69,11 +88,14 @@ private:
 
     ModuleManager m_moduleManager;
     BibleView *m_pendingView = nullptr;
+    BibleView *m_activeView = nullptr;
     bool m_uiRestored = false;
     bool m_syncingViews = false;
     bool m_syncingScroll = false;
     bool m_scrollSyncEnabled = true;
     QAction *m_scrollSyncAction = nullptr;
+    QLabel *m_splitRatioLabel = nullptr;
+    QTimer *m_splitRatioHideTimer = nullptr;
 };
 
 #endif

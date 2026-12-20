@@ -133,7 +133,7 @@ APP_VERSION="$(sed -n 's/.*setApplicationVersion(QStringLiteral("\([^"]*\)")).*/
 APP_VERSION="${APP_VERSION:-1.0.0}"
 ARCH="$(dpkg --print-architecture)"
 
-DEB_NAME="bibleapp_${APP_VERSION}_${ARCH}.deb"
+DEB_NAME="bibleapp_${APP_VERSION}_universal_${ARCH}.deb"
 
 if [ "$MAKE_DEB" -eq 1 ]; then
     echo ""
@@ -147,31 +147,19 @@ if [ "$MAKE_DEB" -eq 1 ]; then
     install -Dm755 "$BIN" "$STAGE/usr/bin/bibleapp"
     install -Dm644 resources/bibleapp.png "$STAGE/usr/share/pixmaps/bibleapp.png"
 
-    # Словари и общие SQLite-ресурсы
+    # Данные программы: crossrefs, словари, встроенный Синодальный модуль,
+    # шрифты, значки и текст абзацев
     mkdir -p "$STAGE/usr/share/bibleapp"
-    cp resources/*.sqlite "$STAGE/usr/share/bibleapp/" 2>/dev/null || true
-
-    # Шрифты
-    if [ -d resources/fonts ]; then
-        cp -r resources/fonts "$STAGE/usr/share/bibleapp/fonts"
-    fi
-
-    # Встроенные модули (synodal, interlinear)
-    mkdir -p "$STAGE/usr/share/bibleapp/modules"
-    for mod in synodal interlinear; do
-        if [ -d "resources/modules/$mod" ]; then
-            cp -r "resources/modules/$mod" "$STAGE/usr/share/bibleapp/modules/$mod"
-        fi
-    done
+    cp -r resources/. "$STAGE/usr/share/bibleapp/"
 
     # Ярлык
     mkdir -p "$STAGE/usr/share/applications"
     cat > "$STAGE/usr/share/applications/bibleapp.desktop" <<'DESK'
 [Desktop Entry]
 Type=Application
-Name=Изучение Библии
-GenericName=Bible Study
-Comment=Чтение и изучение Библии: переводы, Стронг, словари, комментарии
+Name=StronexBible
+GenericName=StronexBible
+Comment=StronexBible — чтение и изучение Библии: переводы, Стронг, словари, комментарии
 Exec=bibleapp
 Icon=/usr/share/pixmaps/bibleapp.png
 Terminal=false
@@ -196,9 +184,9 @@ Priority: optional
 Architecture: $ARCH
 Maintainer: BibleApp Developer <bibleapp@local>
 Installed-Size: $INSTALLED_SIZE
-Depends: libc6 (>= $GLIBC_DEP), libstdc++6, libqt6core6 (>= $QT_DEP_VERSION) | libqt6core6t64, libqt6gui6 | libqt6gui6t64, libqt6widgets6 | libqt6widgets6t64, libqt6printsupport6 | libqt6printsupport6t64, libqt6sql6 | libqt6sql6t64, libqt6sql6-sqlite, qt6-qpa-plugins
+Depends: libc6 (>= $GLIBC_DEP), libstdc++6, libqt6core6 (>= $QT_DEP_VERSION) | libqt6core6t64, libqt6gui6 | libqt6gui6t64, libqt6widgets6 | libqt6widgets6t64, libqt6printsupport6 | libqt6printsupport6t64, libqt6sql6 | libqt6sql6t64, libqt6sql6-sqlite, libqt6multimedia6 | libqt6multimedia6t64, qt6-qpa-plugins
 Description: Bible study application (Qt 6)
- Программа для изучения Библии: модули BibleQuote, параллельные
+ StronexBible — изучение Библии: модули BibleQuote, параллельные
  переводы, номера Стронга, словари и комментарии, конвертация
  модулей BibleQuote в SQLite.
 EOF
@@ -220,18 +208,13 @@ if [ "$DO_INSTALL" -eq 1 ]; then
         echo "==> Установка без .deb (--no-deb)..."
         sudo install -Dm755 "$BIN" /usr/local/bin/bibleapp
         sudo mkdir -p /usr/share/bibleapp/modules /usr/share/bibleapp/fonts /usr/share/pixmaps
-        sudo cp resources/*.sqlite /usr/share/bibleapp/ 2>/dev/null || true
         sudo cp -r resources/fonts/* /usr/share/bibleapp/fonts/ 2>/dev/null || true
-        for mod in synodal interlinear; do
-            [ -d "resources/modules/$mod" ] || continue
-            sudo mkdir -p "/usr/share/bibleapp/modules/$mod"
-            sudo cp -r "resources/modules/$mod/." "/usr/share/bibleapp/modules/$mod/"
-        done
+        # встроенные модули не копируем
         sudo cp resources/bibleapp.png /usr/share/pixmaps/bibleapp.png
         printf '%s\n' \
             '[Desktop Entry]' \
             'Type=Application' \
-            'Name=Изучение Библии' \
+            'Name=StronexBible' \
             'Exec=bibleapp' \
             'Icon=/usr/share/pixmaps/bibleapp.png' \
             'Terminal=false' \

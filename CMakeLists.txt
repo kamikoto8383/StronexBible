@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-project(BibleApp VERSION 0.2.0 LANGUAGES CXX)
+project(StronexBible VERSION 1.9.54 LANGUAGES CXX)
+# Executable binary remains "bibleapp" for deb path compatibility (/usr/share/bibleapp)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,7 +8,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets PrintSupport Sql)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets PrintSupport Sql Multimedia)
 
 set(SOURCES
     src/main.cpp
@@ -17,7 +18,10 @@ set(SOURCES
     src/ModuleManager.cpp
     src/Converter.cpp
     src/BibleView.cpp
+    src/AudioPlayer.cpp
     src/ModuleManagerDialog.cpp
+    src/SearchDialog.cpp
+    src/Theme.cpp
 )
 
 set(HEADERS
@@ -27,7 +31,10 @@ set(HEADERS
     src/ModuleManager.h
     src/Converter.h
     src/BibleView.h
+    src/AudioPlayer.h
     src/ModuleManagerDialog.h
+    src/SearchDialog.h
+    src/Theme.h
 )
 
 qt6_add_resources(BIBLEAPP_RES resources/icons.qrc)
@@ -39,6 +46,7 @@ target_link_libraries(bibleapp
     Qt6::Widgets
     Qt6::PrintSupport
     Qt6::Sql
+    Qt6::Multimedia
 )
 
 install(TARGETS bibleapp DESTINATION bin)
