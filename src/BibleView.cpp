@@ -1565,7 +1565,7 @@ public:
         // Бумага и цвета в справке всегда светлые — не зависят от темы.
         if (m_browser) {
             m_browser->setStyleSheet(QStringLiteral(
-                "QTextBrowser { background-color:#e7c790; background-image:url(:/parchment.png); "
+                "QTextBrowser { background-color:#f0e6d0; background-image:url(:/parchment.png); "
                 "color:#2c1810; border:1px solid #c9a870; "
                 "border-radius:6px; padding:0; selection-background-color:#e6cfa2; selection-color:#2c1810; }"
                 "QTextBrowser QScrollBar:vertical { background:#ead6ae; width:12px; border-radius:6px; }"
@@ -1587,7 +1587,7 @@ public:
             m_fontLabel->setStyleSheet(QStringLiteral(
                 "color:#2c1810; font-weight:700; min-width:28px; font-size:13px;"));
         }
-        setStyleSheet(QStringLiteral("QMainWindow { background-color:#e7c790; }"));
+        setStyleSheet(QStringLiteral("QMainWindow { background-color:#f0e6d0; }"));
     }
 
     void refreshTheme()
@@ -2737,7 +2737,7 @@ protected:
             border = t.border().darker(115);
             ink = t.text().darker(140);
         } else if (checked) {
-            bg = t.accent();
+            bg = t.isDark() ? t.accent() : t.accent().lighter(150);
             border = t.accent().darker(125);
             ink = QColor(0x1a, 0x12, 0x0a);
         } else if (hover) {
@@ -2902,15 +2902,27 @@ BibleView::BibleView(QWidget *parent)
     m_loadBtn->setFixedSize(40, 32);
     m_loadBtn->setMaximumWidth(40);
     m_loadBtn->setToolTip(QString::fromUtf8("Моя библиотека"));
-    m_loadBtn->setStyleSheet(QStringLiteral(
-        "QPushButton {"
-        "  border-radius:6px;"
-        "  border:1px solid #9a8060; background:#4a3a28;"
-        "  padding: 2px;"
-        "}"
-        "QPushButton:hover { background:#6a5438; border:1px solid #c4a882; }"
-        "QPushButton:pressed { background:#3a2e20; }"
-        "}"));
+    if (Theme::instance().isDark()) {
+        m_loadBtn->setStyleSheet(QStringLiteral(
+            "QPushButton {"
+            "  border-radius:6px;"
+            "  border:1px solid #9a8060; background:#4a3a28;"
+            "  padding: 2px;"
+            "}"
+            "QPushButton:hover { background:#6a5438; border:1px solid #c4a882; }"
+            "QPushButton:pressed { background:#3a2e20; }"
+            "}"));
+    } else {
+        m_loadBtn->setStyleSheet(QStringLiteral(
+            "QPushButton {"
+            "  border-radius:6px;"
+            "  border:1px solid #c9a870; background:#efe0c4;"
+            "  padding: 2px;"
+            "}"
+            "QPushButton:hover { background:#e6d2ae; border:1px solid #a07030; }"
+            "QPushButton:pressed { background:#dcc8a0; }"
+            "}"));
+    }
     searchLayout->addWidget(m_loadBtn);
     connect(m_loadBtn, &QPushButton::clicked, this, &BibleView::requestLoadModule);
 
@@ -3331,8 +3343,9 @@ void BibleView::refreshPanelChromeStyle()
 {
     const Theme &t = Theme::instance();
     const bool active = m_activeHighlight;
-    const QColor bg = active ? t.accent() : t.card();
-    const QColor hoverBg = active ? t.accent().lighter(115) : t.hover();
+    const QColor activeBg = t.isDark() ? t.accent() : t.accent().lighter(150);
+    const QColor bg = active ? activeBg : t.card();
+    const QColor hoverBg = active ? activeBg.lighter(110) : t.hover();
     const QColor labelColor = active ? QColor(QStringLiteral("#1a120a")) : t.text();
     if (QWidget *topBar = findChild<QWidget *>(QStringLiteral("panelTopBar"))) {
         topBar->setStyleSheet(QStringLiteral(
@@ -3349,11 +3362,17 @@ void BibleView::refreshPanelChromeStyle()
     }
     if (m_moduleLabel)
         m_moduleLabel->setStyleSheet(QStringLiteral("font-weight: 600; color: %1;").arg(labelColor.name()));
-    const QString btnStyle = QStringLiteral(
-        "QPushButton { background-color: #4a4034; color: #f0e6d6; border: 1px solid #5a4e40; border-radius: 4px; padding: 0; font-weight: 700; font-size: 13px; }"
-        "QPushButton:hover { background-color: #3a322c; border-color: #e09000; color: #f0e6d6; }"
-        "QPushButton:pressed { background-color: #1e1a16; }"
-    );
+    const QString btnStyle = t.isDark()
+        ? QStringLiteral(
+            "QPushButton { background-color: #4a4034; color: #f0e6d6; border: 1px solid #5a4e40; border-radius: 4px; padding: 0; font-weight: 700; font-size: 13px; }"
+            "QPushButton:hover { background-color: #3a322c; border-color: #e09000; color: #f0e6d6; }"
+            "QPushButton:pressed { background-color: #1e1a16; }"
+        )
+        : QStringLiteral(
+            "QPushButton { background-color: #efe0c4; color: #2c1810; border: 1px solid #c9a870; border-radius: 4px; padding: 0; font-weight: 700; font-size: 13px; }"
+            "QPushButton:hover { background-color: #e6d2ae; border-color: #a07030; color: #2c1810; }"
+            "QPushButton:pressed { background-color: #dcc8a0; }"
+        );
     if (m_addBtn)
         m_addBtn->setStyleSheet(btnStyle);
     if (m_closeBtn)
@@ -4298,7 +4317,7 @@ void BibleView::applyTextStyle()
     m_textView->setStyleSheet(
         QStringLiteral(
             "QTextBrowser {"
-            "  background-color: #e7c790;"
+            "  background-color: #f0e6d0;"
             "  background-image: url(:/parchment.png);"
             "  color: %4;"
             "  border: 1px solid %5;"
