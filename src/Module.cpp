@@ -1178,6 +1178,29 @@ static QString annotateGreek(const QString &greek)
     }
 
     if (pipeInterlinear) {
+        QRegularExpression re(QStringLiteral("(\\S+?)[\\x00a6|]([^\\x00a6|]+?)[\\x00a6|]([HG]\\d+)(?:\\s+([A-Za-z0-9\-\.]+))?"));
+        auto it = re.globalMatch(greek);
+        bool found = false;
+        while (it.hasNext()) {
+            found = true;
+            const QRegularExpressionMatch m = it.next();
+            QString orig = m.captured(1).trimmed();
+            QString gloss = m.captured(2).trimmed();
+            QString strong = m.captured(3).trimmed().toUpper();
+            QString morph = m.captured(4).trimmed();
+
+            if (gloss.isEmpty() && !strong.isEmpty())
+                gloss = Module::lookupStrongGloss(strong);
+            if (gloss.isEmpty()) {
+                gloss = translateGreekWord(orig);
+                if (gloss == QString::fromUtf8("—"))
+                    gloss.clear();
+            }
+            out << makeInterlinearChip(orig, gloss, strong, morph);
+        }
+        if (found)
+            return out.join(QString());
+        // fallback: старый путь
         for (const QString &rawPart : parts) {
             QStringList fields = rawPart.split(QChar(0x00A6));
             if (fields.size() < 2)
@@ -1190,7 +1213,6 @@ static QString annotateGreek(const QString &greek)
             QString gloss = fields.value(1).trimmed();
             QString strong = fields.value(2).trimmed().toUpper();
             QString morph = fields.value(3).trimmed();
-
             if (gloss.isEmpty() && !strong.isEmpty())
                 gloss = Module::lookupStrongGloss(strong);
             if (gloss.isEmpty()) {
@@ -4864,18 +4886,15 @@ QString Module::firstStrongInVerse(int book, int chapter, int verse)
     QString first;
     if (q.exec() && q.next()) {
         const QString t = q.value(0).toString();
-        for (const QString &part : t.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
-            QStringList fields;
-            if (part.contains(QChar(0x00A6))) fields = part.split(QChar(0x00A6));
-            else if (part.contains(QLatin1Char('|'))) fields = part.split(QLatin1Char('|'));
-            if (fields.size() >= 3) {
-                QString s = fields.value(2).trimmed().toUpper();
-                if (!s.isEmpty()) {
-                    if (s[0].isDigit())
-                        s.prepend(book >= 40 ? QLatin1Char('G') : QLatin1Char('H'));
-                    first = s;
-                    break;
-                }
+        QRegularExpression re(QStringLiteral("(\\S+?)[\\x00a6|]([^\\x00a6|]+?)[\\x00a6|]([HG]\\d+)"));
+        QRegularExpressionMatchIterator it = re.globalMatch(t);
+        if (it.hasNext()) {
+            QRegularExpressionMatch m = it.next();
+            QString s = m.captured(3).trimmed().toUpper();
+            if (!s.isEmpty()) {
+                if (s[0].isDigit())
+                    s.prepend(book >= 40 ? QLatin1Char('G') : QLatin1Char('H'));
+                first = s;
             }
         }
     }
