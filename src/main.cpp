@@ -10,6 +10,7 @@
 #include <QStyleFactory>
 #include "MainWindow.h"
 #include "Theme.h"
+#include "TouchpadScroll.h"
 #include <QIcon>
 
 
@@ -43,9 +44,12 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("StronexBible"));
     QApplication::setApplicationName(QStringLiteral("StronexBible"));
-    QApplication::setApplicationVersion(QStringLiteral("1.9.63"));
+    QApplication::setApplicationVersion(QStringLiteral("1.9.65"));
     QApplication::setApplicationDisplayName(QString::fromUtf8("StronexBible"));
     QLocale::setDefault(QLocale(QLocale::Russian, QLocale::Russia));
+
+    // Плавная и умеренная прокрутка тачпадом во всех окнах и списках.
+    qApp->installEventFilter(new TouchpadScrollFilter(qApp));
 
     // Одинаковый вид на всех системах, независимо от темы рабочего стола.
     // Светлая или тёмная тема загружается из настроек пользователя.

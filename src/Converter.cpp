@@ -2546,13 +2546,16 @@ ConversionResult Converter::analyze(const QString &bibleQuoteModulePath) const
     }
 
     IniData ini = parseIni(iniPath);
-    completeBooksFromDirectory(bibleQuoteModulePath, ini);
+    // Словарь BibleQuote опознаём по .idx до добора HTML-файлов: иначе его
+    // единственный .htm принимается за библейскую книгу.
+    const bool dictionaryModule = hasDictionaryIdxFiles(bibleQuoteModulePath);
+    if (!dictionaryModule)
+        completeBooksFromDirectory(bibleQuoteModulePath, ini);
     result.success = true;
     result.detectedName = ini.get(QStringLiteral("biblename"),
                                   QFileInfo(bibleQuoteModulePath).fileName());
-    result.detectedType = detectModuleType(ini);
-    if (ini.books.isEmpty() && hasDictionaryIdxFiles(bibleQuoteModulePath))
-        result.detectedType = QStringLiteral("dictionary");
+    result.detectedType = dictionaryModule ? QStringLiteral("dictionary")
+                                           : detectModuleType(ini);
     result.booksExpected = ini.books.size();
 
     const QString chapterSign = ini.get(QStringLiteral("chaptersign"), QStringLiteral("<h4>"));
@@ -2982,10 +2985,11 @@ ConversionResult Converter::convert(const QString &bibleQuoteModulePath, const Q
 
     const QString iniPath = findIniFile(bibleQuoteModulePath);
     IniData ini = parseIni(iniPath);
-    completeBooksFromDirectory(bibleQuoteModulePath, ini);
-    QString moduleType = detectModuleType(ini);
-    if (ini.books.isEmpty() && hasDictionaryIdxFiles(bibleQuoteModulePath))
-        moduleType = QStringLiteral("dictionary");
+    const bool dictionaryModule = hasDictionaryIdxFiles(bibleQuoteModulePath);
+    if (!dictionaryModule)
+        completeBooksFromDirectory(bibleQuoteModulePath, ini);
+    QString moduleType = dictionaryModule ? QStringLiteral("dictionary")
+                                          : detectModuleType(ini);
     const bool strongLinks = ini.flag(QStringLiteral("strongnumbers"), false);
 
     QDir().mkpath(outputDir);
@@ -3000,6 +3004,7 @@ ConversionResult Converter::convert(const QString &bibleQuoteModulePath, const Q
     meta[QStringLiteral("description")] = ini.get(
         QStringLiteral("copyright"), QString::fromUtf8("Сконвертировано из BibleQuote"));
     meta[QStringLiteral("type")] = moduleType;
+    meta[QStringLiteral("kind")] = moduleType;
     meta[QStringLiteral("language")] = ini.get(QStringLiteral("language"), QStringLiteral("ru"));
     meta[QStringLiteral("version")] = QStringLiteral("1.0");
     meta[QStringLiteral("source")] = QStringLiteral("biblequote");
@@ -3529,13 +3534,12 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
         || detailed.contains(QStringLiteral("is_footnotes"), Qt::CaseInsensitive)
         || detailed.contains(QString::fromUtf8("критический аппарат"), Qt::CaseInsensitive);
 
-    // Определяем тип по таблицам (надёжнее, чем только info.type)
+    // Определяем тип по таблицам (надёжнее, чем только info.type).
+    // Таблицы verses+books — главный признак текста Библии, даже если в
+    // info стоит is_footnotes и рядом есть commentaries (встроенные сноски).
     enum Kind { Bible, Dictionary, Commentary, Unknown };
     Kind kind = Unknown;
-    if (sourceIsFootnotes && (hasTable(QStringLiteral("commentaries"))
-                              || hasTable(QStringLiteral("commentary"))))
-        kind = Commentary;
-    else if (hasTable(QStringLiteral("verses")) && (hasTable(QStringLiteral("books")) || hasTable(QStringLiteral("book"))))
+    if (hasTable(QStringLiteral("verses")) && (hasTable(QStringLiteral("books")) || hasTable(QStringLiteral("book"))))
         kind = Bible;
     else if (hasTable(QStringLiteral("dictionary")))
         kind = Dictionary;
@@ -3640,10 +3644,15 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
     int versesConverted = 0;
     QString outType = QStringLiteral("bible");
     bool outIsStrong = false;
+    bool outIsSymphony = false;
 
     // ========== BIBLE ==========
     if (kind == Bible) {
-        outType = QStringLiteral("bible");
+        const bool interlinear =
+            modName.contains(QString::fromUtf8("подстроч"), Qt::CaseInsensitive)
+            || modName.contains(QLatin1String("interlinear"), Qt::CaseInsensitive)
+            || infoType.contains(QLatin1String("interlinear"));
+        outType = interlinear ? QStringLiteral("interlinear") : QStringLiteral("bible");
         // books: book_number, long_name / short_name (варианты схемы)
         struct BBook { int num; QString full; QString shortN; };
         QVector<BBook> bbooks;
@@ -3957,6 +3966,11 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
             || infoTypeLower.contains(QLatin1String("strong"))
             || (strongTopics > 0 && strongTopics * 100 >= rows.size() * 85);
         outIsStrong = isStrong;
+        outIsSymphony =
+            infoTypeLower.contains(QLatin1String("concord"))
+            || modName.contains(QString::fromUtf8("симфон"), Qt::CaseInsensitive)
+            || modName.contains(QLatin1String("symphony"), Qt::CaseInsensitive)
+            || modName.contains(QString::fromUtf8("конкорданс"), Qt::CaseInsensitive);
 
         // Однокоренные: group_id → номера
         QHash<QString, QString> topicGroup;
@@ -4447,7 +4461,8 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
     meta.insert(QStringLiteral("kind"),
                 outType == QLatin1String("dictionary")
                     ? (outIsStrong ? QStringLiteral("strong_lexicon")
-                                   : QStringLiteral("dictionary"))
+                       : outIsSymphony ? QStringLiteral("symphony")
+                                       : QStringLiteral("dictionary"))
                     : outType);
     if (outType == QLatin1String("dictionary")) {
         meta.insert(QStringLiteral("is_strong"), outIsStrong);
@@ -4455,7 +4470,7 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
         if (!articlesLang.isEmpty())
             meta.insert(QStringLiteral("articles_language"), articlesLang);
     }
-    if (outType == QLatin1String("bible")) {
+    if (outType == QLatin1String("bible") || outType == QLatin1String("interlinear")) {
         // Метаданные оформления, задуманные авторами модуля
         const char *keys[] = {"chapter_string", "chapter_string_ps", "russian_numbering",
                               "right_to_left", "contains_accents", "html_style"};
@@ -4464,6 +4479,9 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
             if (!v.isEmpty())
                 meta.insert(QLatin1String(k), v);
         }
+        const QString strongFlag = info.value(QStringLiteral("strong_numbers")).toLower();
+        meta.insert(QStringLiteral("strong_numbers"),
+                    strongFlag == QLatin1String("true") || strongFlag == QLatin1String("1"));
     }
     {
         QFile mf(outPath + QStringLiteral("/module.json"));

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(StronexBible VERSION 1.9.63 LANGUAGES CXX)
+project(StronexBible VERSION 1.9.65 LANGUAGES CXX)
 # Executable binary remains "bibleapp" for deb path compatibility (/usr/share/bibleapp)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -22,6 +22,7 @@ set(SOURCES
     src/ModuleManagerDialog.cpp
     src/SearchDialog.cpp
     src/Theme.cpp
+    src/TouchpadScroll.cpp
 )
 
 set(HEADERS
@@ -35,6 +36,7 @@ set(HEADERS
     src/ModuleManagerDialog.h
     src/SearchDialog.h
     src/Theme.h
+    src/TouchpadScroll.h
 )
 
 qt6_add_resources(BIBLEAPP_RES resources/icons.qrc)

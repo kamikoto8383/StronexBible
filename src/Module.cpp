@@ -46,6 +46,9 @@ bool Module::load()
     m_name = obj.value("name").toString(QString::fromUtf8("Без названия"));
     m_description = obj.value("description").toString();
     m_type = obj.value("type").toString("bible");
+    m_kind = obj.value("kind").toString();
+    m_isStrong = obj.value("is_strong").toBool(false);
+    m_strongNumbers = obj.value("strong_numbers").toBool(false);
     m_language = obj.value("language").toString("ru");
     m_chapterString = obj.value("chapter_string").toString();
     m_chapterStringPs = obj.value("chapter_string_ps").toString();
@@ -468,75 +471,175 @@ int Module::findBookIdMatching(const Module *other, int otherBookId) const
     return -1;
 }
 
+ModuleCategory Module::category() const
+{
+    if (!m_valid)
+        return CatAll;
+
+    const QString type = m_type.toLower().trimmed();
+    const QString kind = m_kind.toLower().trimmed();
+    const QString name = m_name.toLower().trimmed();
+
+    auto inType = [&](const QString &s) { return !s.isEmpty() && type.contains(s); };
+    auto inKind = [&](const QString &s) { return !s.isEmpty() && kind.contains(s); };
+    auto inName = [&](const QString &s) { return !s.isEmpty() && name.contains(s); };
+
+    // ---- признаки по названию (только для неоднозначных/старых module.json) ----
+    const bool nameSymphony =
+        inName(QString::fromUtf8("симфон")) || inName(QLatin1String("symphony"))
+        || inName(QLatin1String("concord")) || inName(QString::fromUtf8("конкорданс"));
+    const bool nameEncyclopedia =
+        inName(QString::fromUtf8("энциклопед")) || inName(QLatin1String("encyclop"));
+    const bool nameDictionary =
+        inName(QString::fromUtf8("словарь")) || inName(QString::fromUtf8("словарн"))
+        || inName(QString::fromUtf8("заимствован")) || inName(QString::fromUtf8("редких слов"))
+        || inName(QLatin1String("dictionary"))
+        || inName(QString::fromUtf8("лексикон")) || inName(QLatin1String("lexicon"))
+        || inName(QString::fromUtf8("дворецк"));
+    const bool nameStrong =
+        (inName(QLatin1String("strong")) || inName(QString::fromUtf8("стронг"))
+         || inName(QLatin1String("thayer")) || inName(QString::fromUtf8("тайер")))
+        && !nameSymphony;
+    const bool nameKeys =
+        inName(QString::fromUtf8("ключ")) || inName(QString::fromUtf8("лингвист"))
+        || inName(QString::fromUtf8("экзегет")) || inName(QLatin1String("rogers"))
+        || inName(QString::fromUtf8("роджерс")) || inName(QLatin1String("linguistic"))
+        || inName(QLatin1String("exeget"));
+    const bool nameComment =
+        inName(QString::fromUtf8("коммент")) || inName(QLatin1String("comment"));
+    const bool nameExposition =
+        inName(QString::fromUtf8("толкован")) || inName(QLatin1String("exposit"));
+    const bool nameInterlinear =
+        inName(QString::fromUtf8("подстроч")) || inName(QLatin1String("interlinear"))
+        || inName(QString::fromUtf8("межстроч"));
+    const bool nameFootnote =
+        inName(QString::fromUtf8("сноск")) || inName(QLatin1String("footnote"))
+        || inName(QString::fromUtf8("аппарат")) || inName(QString::fromUtf8("критическ"));
+
+    // Название явно относится к переводу Писания, а не к справочнику.
+    // Номера Стронга и морфология в названии перевод не меняют категорию.
+    const bool nameBible =
+        name.startsWith(QString::fromUtf8("библи")) || name.startsWith(QLatin1String("bible"))
+        || name.startsWith(QString::fromUtf8("новый завет"))
+        || name.startsWith(QString::fromUtf8("ветхий завет"))
+        || name.startsWith(QString::fromUtf8("новый русский перевод"))
+        || name.startsWith(QString::fromUtf8("современный русский перевод"))
+        || name.startsWith(QString::fromUtf8("радостная весть"))
+        || name.startsWith(QString::fromUtf8("русская открытая библия"))
+        || name.startsWith(QString::fromUtf8("святая библия"))
+        || name.startsWith(QString::fromUtf8("евангелие")) || name.startsWith(QString::fromUtf8("псалм"))
+        || name.startsWith(QString::fromUtf8("псалт")) || name.startsWith(QString::fromUtf8("танах"))
+        || name.startsWith(QString::fromUtf8("тора"));
+
+    const bool typeFootnotes =
+        inType(QLatin1String("footnote")) || inType(QLatin1String("notes"))
+        || inType(QLatin1String("apparatus")) || inType(QString::fromUtf8("сноск"))
+        || inKind(QLatin1String("footnote"));
+    const bool typeInterlinear =
+        inType(QLatin1String("interlinear")) || inType(QString::fromUtf8("подстроч"))
+        || inKind(QLatin1String("interlinear"));
+    const bool typeDictionary =
+        inType(QLatin1String("dict")) || inType(QLatin1String("lexicon"))
+        || inType(QString::fromUtf8("словар")) || inType(QLatin1String("concord"))
+        || inType(QString::fromUtf8("симфон")) || inType(QString::fromUtf8("справ"))
+        || inType(QString::fromUtf8("энциклоп")) || inType(QLatin1String("encyclop"))
+        || type == QLatin1String("strong") || type == QLatin1String("strong_lexicon")
+        || inKind(QLatin1String("dict")) || inKind(QLatin1String("lexicon"))
+        || inKind(QLatin1String("strong")) || inKind(QLatin1String("concord"))
+        || inKind(QLatin1String("symphony"));
+    const bool typeCommentary =
+        inType(QLatin1String("comment")) || inType(QString::fromUtf8("коммент"))
+        || inType(QString::fromUtf8("толкован")) || inType(QLatin1String("exposit"))
+        || inKind(QLatin1String("comment")) || inKind(QLatin1String("exposition"));
+    const bool typeBible =
+        type.isEmpty() || type == QLatin1String("bible") || type == QLatin1String("text")
+        || type == QLatin1String("biblequote") || type.contains(QLatin1String("bible"));
+
+    // ---- порядок приоритета: сначала надёжный тип/kind, потом имя ----
+    if (typeFootnotes)
+        return CatFootnotes;
+    if (typeInterlinear)
+        return CatInterlinear;
+
+    if (typeDictionary) {
+        if (nameSymphony || inKind(QLatin1String("symphony"))
+            || inKind(QLatin1String("concord")))
+            return CatSymphony;
+        if (nameEncyclopedia || inType(QString::fromUtf8("энциклоп"))
+            || inType(QLatin1String("encyclop")))
+            return CatEncyclopedia;
+        if (m_isStrong || inKind(QLatin1String("strong")) || nameStrong
+            || type == QLatin1String("strong") || inType(QLatin1String("strong"))
+            || inType(QString::fromUtf8("стронг")))
+            return CatStrong;
+        return CatDict;
+    }
+
+    if (typeCommentary) {
+        if (nameKeys && !nameBible)
+            return CatKeys;
+        if (nameExposition || inType(QString::fromUtf8("толкован"))
+            || inType(QLatin1String("exposit")))
+            return CatExposition;
+        return CatComment;
+    }
+
+    if (typeBible) {
+        if (nameInterlinear)
+            return CatInterlinear;
+        // Старые module.json: type=bible у справочников и толкований.
+        if (nameSymphony)
+            return CatSymphony;
+        if (nameEncyclopedia && !nameBible)
+            return CatEncyclopedia;
+        if (nameDictionary && !nameBible)
+            return CatDict;
+        if (nameExposition && !nameBible)
+            return CatExposition;
+        if (nameComment && !nameBible)
+            return CatComment;
+        return CatBible;
+    }
+
+    // Неизвестный type — осторожный разбор по названию.
+    if (nameBible)
+        return CatBible;
+    if (nameSymphony)
+        return CatSymphony;
+    if (nameEncyclopedia)
+        return CatEncyclopedia;
+    if (nameStrong)
+        return CatStrong;
+    if (nameKeys)
+        return CatKeys;
+    if (nameInterlinear)
+        return CatInterlinear;
+    if (nameFootnote)
+        return CatFootnotes;
+    if (nameDictionary)
+        return CatDict;
+    if (nameExposition)
+        return CatExposition;
+    if (nameComment)
+        return CatComment;
+    return CatBible;
+}
+
 bool Module::isBibleText() const
 {
     if (!m_valid)
         return false;
-    const QString t = m_type.toLower().trimmed();
-    const QString n = m_name.toLower();
-    // Словари / комментарии / толкования / сноски — не библейский текст
-    if (t.contains(QLatin1String("comment")) || t.contains(QString::fromUtf8("коммент"))
-        || t.contains(QLatin1String("dict")) || t.contains(QLatin1String("lexicon"))
-        || t.contains(QString::fromUtf8("слов")) || t.contains(QLatin1String("concord"))
-        || t.contains(QString::fromUtf8("симфон")) || t.contains(QString::fromUtf8("справ"))
-        || t.contains(QString::fromUtf8("толкован")) || t.contains(QLatin1String("exposit"))
-        || t.contains(QLatin1String("footnote")) || t.contains(QString::fromUtf8("сноск"))
-        || t.contains(QLatin1String("notes")) || t == QLatin1String("strong"))
-        return false;
-    if (t.isEmpty() || t == QLatin1String("bible") || t == QLatin1String("text")
-        || t == QLatin1String("interlinear") || t == QLatin1String("biblequote")
-        || t.contains(QLatin1String("bible")))
-        return true;
-    // Имя словаря без type=bible
-    if (n.contains(QString::fromUtf8("словарь")) || n.contains(QString::fromUtf8("словарн"))
-        || n.contains(QLatin1String("dict"))
-        || n.contains(QString::fromUtf8("симфон")) || n.contains(QString::fromUtf8("лексикон"))
-        || n.contains(QString::fromUtf8("дворецк")))
-        return false;
-    // по умолчанию — библейский текст (переводы)
-    return true;
+    const ModuleCategory cat = category();
+    return cat == CatBible || cat == CatInterlinear;
 }
-
 
 bool Module::isDictionary() const
 {
     if (!m_valid)
         return false;
-    const QString t = m_type.toLower().trimmed();
-    const QString n = m_name.toLower();
-
-    // Явный тип словаря / лексикона / симфонии
-    if (t.contains(QLatin1String("dict"))
-        || t.contains(QLatin1String("lexicon"))
-        || t.contains(QString::fromUtf8("словарь"))
-        || t.contains(QString::fromUtf8("словар"))
-        || t.contains(QLatin1String("concord"))
-        || t.contains(QString::fromUtf8("симфон"))
-        || t.contains(QString::fromUtf8("справ"))
-        || t == QLatin1String("strong"))
-        return true;
-
-    // Библейский текст (в т.ч. «с номерами Стронга») — не словарь
-    const bool typeBible =
-        t.isEmpty() || t == QLatin1String("bible") || t == QLatin1String("text")
-        || t == QLatin1String("biblequote") || t == QLatin1String("interlinear")
-        || (t.contains(QLatin1String("bible")) && !t.contains(QLatin1String("dict")));
-    if (typeBible)
-        return false;
-    if (t.contains(QLatin1String("comment")) || t.contains(QString::fromUtf8("коммент"))
-        || t.contains(QString::fromUtf8("толкован")) || t.contains(QLatin1String("footnote")))
-        return false;
-
-    // По имени — только если тип не библия
-    return n.contains(QLatin1String("strong"))
-        || n.contains(QString::fromUtf8("стронг"))
-        || n.contains(QString::fromUtf8("дворецк"))
-        || n.contains(QLatin1String("lexicon"))
-        || n.contains(QString::fromUtf8("лексикон"))
-        || n.contains(QString::fromUtf8("словарь"))
-        || n.contains(QString::fromUtf8("словарн"))
-        || n.contains(QString::fromUtf8("симфон"))
-        || n.contains(QString::fromUtf8("справ"));
+    const ModuleCategory cat = category();
+    return cat == CatDict || cat == CatStrong || cat == CatSymphony
+        || cat == CatEncyclopedia;
 }
 
 bool Module::isCommentary() const
@@ -1849,14 +1952,7 @@ QString Module::getChapterText(int book, int chapter, const QString &highlightQu
 
     // Словари: статья уже подготовлена конвертером/модулем — не прогоняем её
     // через санитайзер стихов (он удаляет div/ul/span и ссылки).
-    const QString typeLowForDict = m_type.toLower();
-    const bool dictionaryModule =
-        typeLowForDict.contains(QLatin1String("dict"))
-        || typeLowForDict.contains(QLatin1String("strong"))
-        || typeLowForDict.contains(QLatin1String("lexicon"))
-        || typeLowForDict.contains(QString::fromUtf8("слов"))
-        || typeLowForDict.contains(QLatin1String("concord"))
-        || typeLowForDict.contains(QString::fromUtf8("симфон"));
+    const bool dictionaryModule = isDictionary();
 
     QSqlQuery query(m_db);
     if (hasOrigCol)

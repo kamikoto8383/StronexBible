@@ -52,9 +52,29 @@ public:
             return QObject::eventFilter(obj, event);
 
         auto *we = static_cast<QWheelEvent *>(event);
+        if (we->modifiers() & Qt::ControlModifier)
+            return QObject::eventFilter(obj, event);
+
+        const QPoint pd = we->pixelDelta();
         const int ad = we->angleDelta().y();
-        if (ad == 0)
+        if (pd.isNull() && ad == 0)
             return true;
+
+        QScrollBar *vbar = m_list->verticalScrollBar();
+        if (!vbar)
+            return true;
+
+        // Тачпад / плавный скролл: двигаем по пикселям, без прыжков по пунктам.
+        if (!pd.isNull() || (ad % 120) != 0) {
+            const int itemH = vbar->singleStep() > 0 ? vbar->singleStep() : 36;
+            const double px = !pd.isNull()
+                                  ? pd.y() * 0.75
+                                  : (ad / 120.0) * itemH * 0.35;
+            vbar->setValue(qBound(vbar->minimum(),
+                                  vbar->value() - qRound(px),
+                                  vbar->maximum()));
+            return true;
+        }
 
         const int count = m_list->count();
         if (count <= 0)
@@ -66,10 +86,10 @@ public:
         if (row < 0)
             row = 0;
 
-        // Один щелчок = один пункт (знак: вверх ad>0 → к началу списка)
-        int notches = ad / 120;
+        // Один щелчок колёсика = один пункт (вверх ad>0 → к началу списка)
+        const int notches = ad / 120;
         if (notches == 0)
-            notches = (ad > 0) ? 1 : -1;
+            return true;
 
         row -= notches;
         if (row < 0)
@@ -220,7 +240,7 @@ ModuleManagerDialog::ModuleManagerDialog(ModuleManager *manager, QWidget *parent
     layout->addWidget(m_list, 1);
 
     // Скролл строго по одному пункту (книга)
-    m_list->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
+    m_list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_list->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     auto *wheel = new OneItemWheelFilter(m_list, m_list);
     m_list->viewport()->installEventFilter(wheel);
@@ -389,135 +409,7 @@ void ModuleManagerDialog::refreshList()
 
 int ModuleManagerDialog::classifyModule(Module *m)
 {
-    if (!m || !m->isValid())
-        return CatAll;
-
-    const QString type = m->type().toLower().trimmed();
-    const QString name = m->name().toLower().trimmed();
-
-    auto inType = [&](const QString &s) { return !s.isEmpty() && type.contains(s); };
-    auto inName = [&](const QString &s) { return !s.isEmpty() && name.contains(s); };
-
-    // ---- признаки по имени (главный критерий) ----
-    const bool nameDict =
-        inName(QString::fromUtf8("словарь")) || inName(QString::fromUtf8("словарн"))
-        || inName(QString::fromUtf8("заимствован")) || inName(QString::fromUtf8("редких слов"))
-        || inName(QLatin1String("dictionary"))
-        || inName(QString::fromUtf8("лексикон")) || inName(QLatin1String("lexicon"))
-        || inName(QString::fromUtf8("дворецк"));
-
-    const bool nameSymphony =
-        inName(QString::fromUtf8("симфон")) || inName(QLatin1String("symphony"))
-        || inName(QLatin1String("concord")) || inName(QString::fromUtf8("конкорданс"));
-
-    const bool nameEncyclopedia =
-        inName(QString::fromUtf8("энциклопед")) || inName(QLatin1String("encyclop"))
-        || (inName(QString::fromUtf8("библейск")) && inName(QString::fromUtf8("энцик")));
-
-    const bool nameStrong =
-        (inName(QLatin1String("strong")) || inName(QString::fromUtf8("стронг"))
-         || inName(QLatin1String("thayer")) || inName(QString::fromUtf8("тайер")))
-        && !nameSymphony;
-
-    const bool nameKeys =
-        inName(QString::fromUtf8("ключ")) || inName(QString::fromUtf8("лингвист"))
-        || inName(QString::fromUtf8("экзегет")) || inName(QLatin1String("rogers"))
-        || inName(QString::fromUtf8("роджерс")) || inName(QLatin1String("linguistic"))
-        || inName(QLatin1String("exeget")) || inName(QLatin1String("morpholog"))
-        || inName(QString::fromUtf8("морфолог"));
-
-    const bool nameComment =
-        inName(QString::fromUtf8("коммент")) || inName(QLatin1String("comment"));
-
-    const bool nameExposition =
-        inName(QString::fromUtf8("толкован")) || inName(QLatin1String("exposit"));
-
-    const bool nameInterlinear =
-        inName(QString::fromUtf8("подстроч")) || inName(QLatin1String("interlinear"));
-
-    const bool nameFootnote =
-        inName(QString::fromUtf8("сноск")) || inName(QLatin1String("footnote"))
-        || inName(QString::fromUtf8("аппарат")) || inName(QString::fromUtf8("критическ"));
-
-    // Перевод Библии — узко, без общего слова «перевод»
-    const bool nameBible =
-        !nameDict && !nameSymphony && !nameEncyclopedia && !nameKeys
-        && !nameFootnote && !nameInterlinear && !nameStrong
-        && !nameComment && !nameExposition
-        && (name.startsWith(QString::fromUtf8("библи"))
-            || name.startsWith(QLatin1String("bible"))
-            || inName(QString::fromUtf8("синодальн"))
-            || inName(QString::fromUtf8("синодальный"))
-            || inName(QString::fromUtf8("радостная весть"))
-            || inName(QString::fromUtf8("новый русский"))
-            || inName(QLatin1String("nrt")) || inName(QString::fromUtf8("нрт"))
-            || inName(QString::fromUtf8("кассиан"))
-            || inName(QString::fromUtf8("юбилейное"))
-            || inName(QString::fromUtf8("современный перевод"))
-            || inName(QString::fromUtf8("для нашей жизни")));
-
-    const bool typeDict =
-        inType(QLatin1String("dict")) || inType(QLatin1String("lexicon"))
-        || inType(QString::fromUtf8("словарь")) || inType(QString::fromUtf8("словар"));
-    const bool typeComment =
-        inType(QLatin1String("comment")) || inType(QString::fromUtf8("коммент"));
-    const bool typeBible =
-        type == QLatin1String("bible") || type == QLatin1String("text")
-        || type == QLatin1String("biblequote")
-        || (inType(QLatin1String("bible")) && !typeDict && !typeComment);
-
-    // ---- порядок приоритета ----
-    if (nameFootnote || inType(QLatin1String("footnote")) || inType(QString::fromUtf8("сноск"))
-        || inType(QLatin1String("apparatus")))
-        return CatFootnotes;
-
-    if (nameInterlinear || inType(QLatin1String("interlinear"))
-        || inType(QString::fromUtf8("подстроч")))
-        return CatInterlinear;
-
-    if (nameKeys || inType(QString::fromUtf8("ключ")) || inType(QLatin1String("linguistic"))
-        || inType(QLatin1String("exeget")) || inType(QLatin1String("morph")))
-        return CatKeys;
-
-    if (nameEncyclopedia || inType(QString::fromUtf8("энциклопед"))
-        || inType(QLatin1String("encyclop")))
-        return CatEncyclopedia;
-
-    if (nameSymphony || inType(QString::fromUtf8("симфон"))
-        || inType(QLatin1String("concord")) || inType(QString::fromUtf8("конкорданс")))
-        return CatSymphony;
-
-    if (nameStrong || type == QLatin1String("strong")
-        || inType(QLatin1String("strong")) || inType(QString::fromUtf8("стронг")))
-        return CatStrong;
-
-    if (nameDict || typeDict || inType(QString::fromUtf8("справ")))
-        return CatDict;
-
-    // «Библия…» по имени — даже если type=comment
-    if (nameBible)
-        return CatBible;
-
-    if (nameExposition || inType(QString::fromUtf8("толкован"))
-        || inType(QLatin1String("exposit")))
-        return CatExposition;
-
-    if (nameComment || typeComment
-        || ((inType(QLatin1String("notes")) || type == QLatin1String("notes")) && !typeBible))
-        return CatComment;
-
-    if (typeBible)
-        return CatBible;
-
-    // isBibleText только если нет словарных/комментарных признаков
-    if (m->isBibleText() && !typeDict && !typeComment && !nameDict && !nameComment)
-        return CatBible;
-
-    // Непонятное справочное — в словари, не в Библию
-    if (typeDict || inType(QLatin1String("dict")))
-        return CatDict;
-
-    return CatBible;
+    return (m && m->isValid()) ? static_cast<int>(m->category()) : CatAll;
 }
 
 void ModuleManagerDialog::onSelectionChanged()

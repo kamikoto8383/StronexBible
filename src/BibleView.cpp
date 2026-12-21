@@ -2369,8 +2369,17 @@ protected:
             return QObject::eventFilter(obj, event);
 
         auto *we = static_cast<QWheelEvent *>(event);
-        // Тачпад / горизонталь — не трогаем
-        if (we->angleDelta().y() == 0)
+        // Тачпад: точный пиксельный сдвиг без анимации и без «полёта».
+        const QPoint pd = we->pixelDelta();
+        if (!pd.isNull() && pd.y() != 0) {
+            if (m_anim->state() == QAbstractAnimation::Running)
+                m_anim->stop();
+            m_bar->setValue(m_bar->value() - pd.y());
+            return true;
+        }
+        // Тачпад / горизонталь / дробный шаг — не трогаем
+        if (we->angleDelta().y() == 0
+            || (qAbs(we->angleDelta().y()) % 120) != 0)
             return QObject::eventFilter(obj, event);
 
         const int delta = we->angleDelta().y();
@@ -3262,19 +3271,6 @@ BibleView::BibleView(QWidget *parent)
         vsb->setSingleStep(24); // мельче шаг — мягче ощущения
         auto *smooth = new SmoothWheelFilter(vsb, m_textView);
         m_textView->viewport()->installEventFilter(smooth);
-        // Кинетический скролл (тачпад / палец)
-        QScroller::grabGesture(m_textView->viewport(), QScroller::TouchGesture);
-        QScroller *sc = QScroller::scroller(m_textView->viewport());
-        if (sc) {
-            QScrollerProperties prop = sc->scrollerProperties();
-            prop.setScrollMetric(QScrollerProperties::VerticalOvershootPolicy,
-                                 QVariant::fromValue(QScrollerProperties::OvershootWhenScrollable));
-            prop.setScrollMetric(QScrollerProperties::DecelerationFactor, 0.12);
-            prop.setScrollMetric(QScrollerProperties::DragVelocitySmoothingFactor, 0.8);
-            prop.setScrollMetric(QScrollerProperties::FrameRate,
-                                 QVariant::fromValue(QScrollerProperties::Fps60));
-            sc->setScrollerProperties(prop);
-        }
     }
     // Синхронный скролл
     connect(m_textView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int) {

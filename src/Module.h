@@ -28,6 +28,21 @@ struct SearchHit {
     QString snippet;
 };
 
+/** Категории вкладки «Моя библиотека». Значения используются в ui.ini. */
+enum ModuleCategory {
+    CatAll = 0,
+    CatBible = 1,
+    CatDict = 2,
+    CatComment = 3,
+    CatExposition = 4,
+    CatInterlinear = 5,
+    CatFootnotes = 6,
+    CatStrong = 7,
+    CatKeys = 8,
+    CatEncyclopedia = 9,
+    CatSymphony = 10
+};
+
 struct CrossRef {
     int refBook = 0;
     int refChapter = 0;
@@ -53,6 +68,11 @@ public:
     QString name() const { return m_name; }
     QString description() const { return m_description; }
     QString type() const { return m_type; }
+    QString kind() const { return m_kind; }
+    bool isStrong() const { return m_isStrong; }
+    bool hasStrongNumbers() const { return m_strongNumbers; }
+    /** Категория модуля для вкладок «Моя библиотека». */
+    ModuleCategory category() const;
     QString language() const { return m_language; }
     /** Подпись главы из модуля («Глава», «Псалом»…) */
     QString chapterString() const { return m_chapterString; }
@@ -134,6 +154,9 @@ private:
     QString m_name;
     QString m_description;
     QString m_type = "bible";
+    QString m_kind;
+    bool m_isStrong = false;
+    bool m_strongNumbers = false;
     QString m_language = "ru";
     QString m_chapterString;
     QString m_chapterStringPs;
