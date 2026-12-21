@@ -14,6 +14,13 @@ public:
     void setVolume(float v);
     void setSpeed(float s);
     bool isPlaying() const;
+    /** Длительность в секундах; 0 если неизвестна. */
+    double durationSec() const;
+    /** Текущая позиция в секундах. */
+    double positionSec() const;
+    /** 0..1 прогресс. */
+    double progress() const;
+    void seekRatio(double ratio); // 0..1
 signals:
     void finished();
 private:

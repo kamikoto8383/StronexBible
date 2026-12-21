@@ -1453,46 +1453,118 @@ public:
         // Аудио-панель (скрыта, если файла нет)
         m_audioPanel = new QWidget(central);
         auto *al = new QHBoxLayout(m_audioPanel);
-        al->setContentsMargins(6, 4, 6, 4);
+        al->setContentsMargins(8, 6, 8, 6);
+        al->setSpacing(8);
+        // Контрастная панель: подписи читаются на светлой и тёмной теме
+        m_audioPanel->setStyleSheet(QStringLiteral(
+            "QWidget#wordAudioPanel { background:#f3ebe0; border-top:1px solid #c9b69a; }"
+            "QWidget#wordAudioPanel QLabel { color:#1a120a; font-size:12px; font-weight:600; }"
+            "QWidget#wordAudioPanel QSlider::groove:horizontal {"
+            "  height:6px; background:#d4c4a8; border-radius:3px; }"
+            "QWidget#wordAudioPanel QSlider::handle:horizontal {"
+            "  width:14px; height:14px; margin:-5px 0; background:#6b3a1a;"
+            "  border-radius:7px; border:1px solid #3a2410; }"
+            "QWidget#wordAudioPanel QSlider::sub-page:horizontal {"
+            "  background:#a67c3d; border-radius:3px; }"
+        ));
+        m_audioPanel->setObjectName(QStringLiteral("wordAudioPanel"));
         m_playBtn = new QPushButton(QString::fromUtf8("▶ Произнести"), m_audioPanel);
         m_playBtn->setFixedHeight(28);
         m_playBtn->setStyleSheet(btnCss);
         m_audioLabel = new QLabel(QString::fromUtf8(""), m_audioPanel);
-        m_audioLabel->setStyleSheet(QStringLiteral("color:#1a120a;font-size:12px;"));
+        m_audioLabel->setStyleSheet(QStringLiteral("color:#1a120a;font-size:12px;font-weight:700;"));
+        m_audioLabel->setMinimumWidth(80);
         m_progress = new QSlider(Qt::Horizontal, m_audioPanel);
         m_progress->setRange(0, 1000);
+        m_progress->setValue(0);
+        m_progress->setToolTip(QString::fromUtf8("Прогресс воспроизведения"));
+        m_progressLbl = new QLabel(QString::fromUtf8("Прогресс"), m_audioPanel);
         m_volume = new QSlider(Qt::Horizontal, m_audioPanel);
         m_volume->setRange(0, 100);
         m_volume->setValue(80);
-        m_volume->setFixedWidth(80);
+        m_volume->setFixedWidth(90);
+        m_volume->setToolTip(QString::fromUtf8("Громкость"));
+        m_volLbl = new QLabel(QString::fromUtf8("Громкость"), m_audioPanel);
         m_speed = new QSlider(Qt::Horizontal, m_audioPanel);
         m_speed->setRange(5, 20);
         m_speed->setValue(10);
-        m_speed->setFixedWidth(60);
+        m_speed->setFixedWidth(70);
+        m_speed->setToolTip(QString::fromUtf8("Скорость"));
+        m_spdLbl = new QLabel(QString::fromUtf8("Скорость"), m_audioPanel);
         al->addWidget(m_playBtn);
         al->addWidget(m_audioLabel, 1);
+        al->addWidget(m_progressLbl);
         al->addWidget(m_progress, 2);
-        al->addWidget(new QLabel(QString::fromUtf8("Громкость"), m_audioPanel));
+        al->addWidget(m_volLbl);
         al->addWidget(m_volume);
-        al->addWidget(new QLabel(QString::fromUtf8("Скорость"), m_audioPanel));
+        al->addWidget(m_spdLbl);
         al->addWidget(m_speed);
         m_audioPanel->setVisible(false);
         lay->addWidget(m_audioPanel, 0);
 
         m_player = new AudioPlayer(m_audioPanel);
-        QObject::connect(m_playBtn, &QPushButton::clicked, [this]() {
-            if (!m_player) return;
-            if (m_player->isPlaying())
-                m_player->pause();
-            else {
-                if (m_volume) m_player->setVolume(m_volume->value() / 100.0f);
-                if (m_speed) m_player->setSpeed(m_speed->value() / 10.0f);
-                m_player->play();
+        m_audioTick = new QTimer(m_audioPanel);
+        m_audioTick->setInterval(50);
+        QObject::connect(m_audioTick, &QTimer::timeout, [this]() {
+            if (!m_player || !m_progress) return;
+            if (!m_player->isPlaying()) {
+                // доиграть до конца и остановить тикер
+                if (m_progress->value() > 0 && m_progress->value() < 1000) {
+                    const double pr = m_player->progress();
+                    m_progress->setValue(int(pr * 1000.0));
+                    if (pr >= 0.995 || !m_player->isPlaying()) {
+                        m_progress->setValue(1000);
+                        m_audioTick->stop();
+                        if (m_playBtn)
+                            m_playBtn->setText(QString::fromUtf8("▶ Произнести"));
+                    }
+                } else {
+                    m_audioTick->stop();
+                    if (m_playBtn)
+                        m_playBtn->setText(QString::fromUtf8("▶ Произнести"));
+                }
+                return;
+            }
+            const double pr = m_player->progress();
+            m_progress->blockSignals(true);
+            m_progress->setValue(int(pr * 1000.0));
+            m_progress->blockSignals(false);
+            if (pr >= 0.995) {
+                m_progress->setValue(1000);
+                m_player->stop();
+                m_audioTick->stop();
+                if (m_playBtn)
+                    m_playBtn->setText(QString::fromUtf8("▶ Произнести"));
             }
         });
-        // AudioPlayer не эмитит состояния; кнопка остаётся "Произнести"
-        // прогресс не обновляем автоматически, чтобы не нагружать UI
-        // перемотка не поддерживается мини-движком
+        QObject::connect(m_playBtn, &QPushButton::clicked, [this]() {
+            if (!m_player) return;
+            if (m_player->isPlaying()) {
+                m_player->pause();
+                if (m_audioTick) m_audioTick->stop();
+                if (m_playBtn)
+                    m_playBtn->setText(QString::fromUtf8("▶ Произнести"));
+            } else {
+                if (m_volume) m_player->setVolume(m_volume->value() / 100.0f);
+                if (m_speed) m_player->setSpeed(m_speed->value() / 10.0f);
+                // повтор с начала, если уже доиграли
+                if (m_progress && m_progress->value() >= 990) {
+                    m_player->stop();
+                    m_progress->setValue(0);
+                }
+                m_player->play();
+                if (m_playBtn)
+                    m_playBtn->setText(QString::fromUtf8("⏸ Пауза"));
+                if (m_audioTick) m_audioTick->start();
+            }
+        });
+        QObject::connect(m_progress, &QSlider::sliderMoved, [this](int v) {
+            if (m_player) m_player->seekRatio(v / 1000.0);
+        });
+        QObject::connect(m_progress, &QSlider::sliderReleased, [this]() {
+            if (m_player && m_progress)
+                m_player->seekRatio(m_progress->value() / 1000.0);
+        });
         QObject::connect(m_volume, &QSlider::valueChanged, [this](int v) {
             if (m_player) m_player->setVolume(v / 100.0f);
         });
@@ -1696,6 +1768,9 @@ public:
         if (!path.isEmpty() && m_player) {
             m_player->stop();
             m_player->setFile(path);
+            if (m_audioTick) m_audioTick->stop();
+            if (m_progress) m_progress->setValue(0);
+            if (m_playBtn) m_playBtn->setText(QString::fromUtf8("▶ Произнести"));
             if (m_audioLabel) {
                 if (!caption.isEmpty())
                     m_audioLabel->setText(caption);
@@ -2239,6 +2314,10 @@ public:
     AudioPlayer *m_player = nullptr;
     QPushButton *m_playBtn = nullptr;
     QSlider *m_progress = nullptr;
+    QLabel *m_progressLbl = nullptr;
+    QLabel *m_volLbl = nullptr;
+    QLabel *m_spdLbl = nullptr;
+    QTimer *m_audioTick = nullptr;
     QSlider *m_volume = nullptr;
     QSlider *m_speed = nullptr;
     QLabel *m_audioLabel = nullptr;
