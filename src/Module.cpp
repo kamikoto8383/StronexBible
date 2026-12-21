@@ -2357,6 +2357,10 @@ QVector<CrossRef> Module::lookupCrossRefs(int book, int chapter, int verse)
         candidates << QStringLiteral("/usr/share/bibleapp/crossrefs.sqlite");
         candidates << QCoreApplication::applicationDirPath() + QStringLiteral("/../share/bibleapp/crossrefs.sqlite");
         candidates << QCoreApplication::applicationDirPath() + QStringLiteral("/crossrefs.sqlite");
+        candidates << QCoreApplication::applicationDirPath() + QStringLiteral("/resources/crossrefs.sqlite");
+        candidates << QCoreApplication::applicationDirPath() + QStringLiteral("/../resources/crossrefs.sqlite");
+        candidates << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/crossrefs.sqlite");
+        candidates << QDir::homePath() + QStringLiteral("/.local/share/StronexBible/StronexBible/crossrefs.sqlite");
         candidates << QDir::homePath() + QStringLiteral("/.local/share/StronexBible/crossrefs.sqlite");
         candidates << QStringLiteral("/home/workdir/artifacts/sb_src/resources/crossrefs.sqlite");
         for (const QString &p : candidates) {
@@ -2365,8 +2369,13 @@ QVector<CrossRef> Module::lookupCrossRefs(int book, int chapter, int verse)
                 break;
             }
         }
-        if (db.databaseName().isEmpty() || !db.open())
+        if (db.databaseName().isEmpty() || !db.open()) {
+            // Не оставляем «пустое» соединение в кэше: файл могут установить позже.
+            const QString name = db.connectionName();
+            db = QSqlDatabase();
+            QSqlDatabase::removeDatabase(name);
             return out;
+        }
     }
     if (!db.isOpen())
         return out;
