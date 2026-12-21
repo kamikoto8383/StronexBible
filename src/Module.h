@@ -92,6 +92,10 @@ public:
     /** Путь к аудио-файлу слова (если есть). */
     static QString wordStudyAudioPath(const QString &strongNum);
     static QString wordStudyTranslit(const QString &strongNum);
+    /** Лемма оригинальным письмом (евр./греч.) для номера Стронга. */
+    static QString wordStudyLemma(const QString &strongNum);
+    /** Подпись озвучки: «λόγος · logos · G3056» — что именно должно звучать. */
+    static QString wordStudyAudioCaption(const QString &strongNum);
     /** Первый номер Стронга в стихе (из подстрочника). */
     static QString firstStrongInVerse(int book, int chapter, int verse);
     /** Статья из установленных словарей/лексиконов по теме (G1247, H430, слово и т.п.).

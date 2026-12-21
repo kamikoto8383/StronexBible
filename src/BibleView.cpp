@@ -1688,7 +1688,7 @@ public:
         m_onClosed = cb;
     }
 
-    void setAudioFile(const QString &path)
+    void setAudioFile(const QString &path, const QString &caption = QString())
     {
         m_audioFile = path;
         if (m_audioPanel)
@@ -1696,11 +1696,52 @@ public:
         if (!path.isEmpty() && m_player) {
             m_player->stop();
             m_player->setFile(path);
-            if (m_audioLabel)
-                m_audioLabel->setText(QFileInfo(path).fileName());
+            if (m_audioLabel) {
+                if (!caption.isEmpty())
+                    m_audioLabel->setText(caption);
+                else
+                    m_audioLabel->setText(QFileInfo(path).fileName());
+                QString tip = caption.isEmpty() ? path : (caption + QStringLiteral("\n") + path);
+                m_audioLabel->setToolTip(tip);
+            }
+            if (m_playBtn) {
+                m_playBtn->setToolTip(caption.isEmpty()
+                    ? QString::fromUtf8("Произнести")
+                    : QString::fromUtf8("Произнести: %1").arg(caption));
+            }
         } else if (m_player) {
             m_player->stop();
+            if (m_audioLabel)
+                m_audioLabel->clear();
         }
+    }
+
+    /** Озвучка по номеру Стронга: файл + подпись «как написано — так произносится». */
+    void setAudioForStrong(const QString &strongNum)
+    {
+        const QString s = strongNum.trimmed().toUpper();
+        const QString path = Module::wordStudyAudioPath(s);
+        const QString caption = Module::wordStudyAudioCaption(s);
+        if (path.isEmpty()) {
+            setAudioFile(QString());
+            if (m_audioPanel && !s.isEmpty()) {
+                const QString lemma = Module::wordStudyLemma(s);
+                if (!lemma.isEmpty() || !caption.isEmpty()) {
+                    m_audioPanel->setVisible(true);
+                    if (m_audioLabel) {
+                        m_audioLabel->setText(
+                            QString::fromUtf8("Нет аудиофайла · %1")
+                                .arg(caption.isEmpty() ? s : caption));
+                    }
+                    if (m_playBtn)
+                        m_playBtn->setEnabled(false);
+                }
+            }
+            return;
+        }
+        if (m_playBtn)
+            m_playBtn->setEnabled(true);
+        setAudioFile(path, caption.isEmpty() ? s : caption);
     }
 
     void closeEvent(QCloseEvent *event) override
@@ -6580,7 +6621,7 @@ void BibleView::onAnchorClicked(const QUrl &url)
                 return;
             self->showWordInfo(htmlOut);
             if (self->m_wordWindow)
-                self->m_wordWindow->setAudioFile(Module::wordStudyAudioPath(strongForAudio));
+                self->m_wordWindow->setAudioForStrong(strongForAudio);
         }, Qt::QueuedConnection);
     });
     QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);

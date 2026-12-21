@@ -4998,3 +4998,152 @@ QString Module::wordStudyTranslit(const QString &strongNumIn)
         return q.value(0).toString().trimmed();
     return {};
 }
+
+QString Module::wordStudyLemma(const QString &strongNumIn)
+{
+    const QString strongNum = strongNumIn.trimmed().toUpper();
+    if (strongNum.isEmpty())
+        return {};
+
+    // 0) Канонический индекс лемм (евр./греч. письмо) — strong_lemmas.sqlite
+    {
+        static QSqlDatabase db;
+        static QString conn = QStringLiteral("strong_lemmas_conn");
+        static bool tried = false;
+        static bool ok = false;
+        if (!tried) {
+            tried = true;
+            QStringList candidates;
+            candidates << QStringLiteral("/usr/share/bibleapp/strong_lemmas.sqlite");
+            candidates << QCoreApplication::applicationDirPath() + QStringLiteral("/../share/bibleapp/strong_lemmas.sqlite");
+            candidates << QCoreApplication::applicationDirPath() + QStringLiteral("/strong_lemmas.sqlite");
+            candidates << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/strong_lemmas.sqlite");
+            candidates << QDir::homePath() + QStringLiteral("/.local/share/bibleapp/strong_lemmas.sqlite");
+            candidates << QDir::homePath() + QStringLiteral("/.local/share/StronexBible/strong_lemmas.sqlite");
+            for (const QString &p : candidates) {
+                if (!QFile::exists(p))
+                    continue;
+                if (QSqlDatabase::contains(conn))
+                    QSqlDatabase::removeDatabase(conn);
+                db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+                db.setDatabaseName(p);
+                db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+                if (db.open()) { ok = true; break; }
+            }
+        }
+        if (ok && db.isOpen()) {
+            QSqlQuery q(db);
+            q.prepare(QStringLiteral("SELECT lemma FROM lemmas WHERE num=? LIMIT 1"));
+            q.addBindValue(strongNum);
+            if (q.exec() && q.next()) {
+                const QString v = q.value(0).toString().trimmed();
+                if (!v.isEmpty())
+                    return v;
+            }
+        }
+    }
+
+    // 1) wordstudy.sqlite
+    {
+        const QString path = wordStudyDbPath();
+        if (!path.isEmpty()) {
+            static QSqlDatabase db;
+            static QString conn = QStringLiteral("wordstudy_lemma_conn");
+            static QString lastPath;
+            if (lastPath != path) {
+                if (db.isOpen()) db.close();
+                if (QSqlDatabase::contains(conn)) QSqlDatabase::removeDatabase(conn);
+                db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+                db.setDatabaseName(path);
+                db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+                if (!db.open()) lastPath.clear();
+                else lastPath = path;
+            }
+            if (db.isOpen()) {
+                QSqlQuery q(db);
+                for (const char *sql : {
+                         "SELECT lemma FROM strong WHERE num=? LIMIT 1",
+                         "SELECT lemma FROM strongs WHERE num=? LIMIT 1",
+                         "SELECT original FROM strong WHERE num=? LIMIT 1"}) {
+                    q.prepare(QString::fromUtf8(sql));
+                    q.addBindValue(strongNum);
+                    if (q.exec() && q.next()) {
+                        const QString v = q.value(0).toString().trimmed();
+                        if (!v.isEmpty())
+                            return v;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) strongs_full: первая строка gloss_ru (евр./греч. письмо), не английский lemma
+    {
+        QSqlDatabase &db = strongsDb();
+        if (db.isOpen()) {
+            QSqlQuery q(db);
+            q.prepare(QStringLiteral("SELECT gloss_ru, lemma FROM strongs WHERE num = ? LIMIT 1"));
+            q.addBindValue(strongNum);
+            if (q.exec() && q.next()) {
+                const QString gr = q.value(0).toString();
+                const int nl = gr.indexOf(QLatin1Char('\n'));
+                const QString first = (nl >= 0 ? gr.left(nl) : gr).trimmed();
+                // есть иврит или греческий?
+                bool hasOrig = false;
+                for (QChar ch : first) {
+                    const uint u = ch.unicode();
+                    if ((u >= 0x0590 && u <= 0x05FF) || (u >= 0x0370 && u <= 0x03FF)
+                        || (u >= 0x1F00 && u <= 0x1FFF)) {
+                        hasOrig = true;
+                        break;
+                    }
+                }
+                if (hasOrig && !first.isEmpty())
+                    return first;
+            }
+        }
+    }
+    return {};
+}
+
+
+QString Module::wordStudyAudioCaption(const QString &strongNumIn)
+{
+    const QString strongNum = strongNumIn.trimmed().toUpper();
+    if (strongNum.isEmpty())
+        return {};
+    const QString lemma = wordStudyLemma(strongNum);
+    const QString tr = wordStudyTranslit(strongNum);
+    // sidecar рядом с mp3: текст, который реально записан в файл
+    QString spokenFromFile;
+    const QString audio = wordStudyAudioPath(strongNum);
+    if (!audio.isEmpty()) {
+        const QString side = audio.left(audio.lastIndexOf(QLatin1Char('.'))) + QStringLiteral(".txt");
+        QFile f(side);
+        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            spokenFromFile = QString::fromUtf8(f.readAll()).trimmed();
+            // первая строка = произносимый текст
+            const int nl = spokenFromFile.indexOf(QLatin1Char('\n'));
+            if (nl >= 0)
+                spokenFromFile = spokenFromFile.left(nl).trimmed();
+        }
+    }
+
+    QStringList parts;
+    if (!spokenFromFile.isEmpty())
+        parts << spokenFromFile;
+    else if (!lemma.isEmpty())
+        parts << lemma;
+    if (!tr.isEmpty() && tr.compare(spokenFromFile, Qt::CaseInsensitive) != 0
+        && tr.compare(lemma, Qt::CaseInsensitive) != 0)
+        parts << tr;
+    parts << strongNum;
+    return parts.join(QStringLiteral(" · "));
+}
+
+
+
+
+
+
+
