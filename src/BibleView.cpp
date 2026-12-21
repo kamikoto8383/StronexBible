@@ -381,12 +381,12 @@ static void setBrowserHtml(QTextBrowser *browser, const QString &html)
     QTextDocument *doc = browser->document();
     doc->addResource(QTextDocument::ImageResource,
                      QUrl(QStringLiteral("lupa://icon")),
-                     QVariant::fromValue(makeLupaImage(32)));
+                     QVariant::fromValue(makeLupaImage(48)));
     browser->setHtml(html);
     // setHtml иногда сбрасывает ресурсы — регистрируем снова
     browser->document()->addResource(QTextDocument::ImageResource,
                                      QUrl(QStringLiteral("lupa://icon")),
-                                     QVariant::fromValue(makeLupaImage(32)));
+                                     QVariant::fromValue(makeLupaImage(48)));
 }
 
 static bool booksMatch(const QString &a, const QString &b)
@@ -4394,8 +4394,21 @@ void BibleView::setFontSize(int points)
         m_fontLabel->setText(QString::number(m_fontSize));
     if (auto *lbl = findChild<QLabel*>(QStringLiteral("fontTabSizeLabel")))
         lbl->setText(QString::number(m_fontSize));
+    // Запоминаем место в тексте, которое сейчас вверху окна: при смене
+    // размера шрифта высота строк меняется, поэтому держимся за текст, а не за пиксели.
+    int anchorPos = -1;
+    int anchorY = 0;
+    if (m_textView && m_textView->document() && !m_textView->document()->isEmpty()
+        && m_textView->verticalScrollBar() && m_textView->verticalScrollBar()->value() > 0) {
+        const QTextCursor top = m_textView->cursorForPosition(QPoint(0, 0));
+        anchorPos = top.position();
+        anchorY = m_textView->cursorRect(top).top();
+    }
     applyTextStyle();
-    loadChapter();
+    if (anchorPos >= 0)
+        reloadChapterKeepingAnchor(anchorPos, anchorY);
+    else
+        loadChapter();
     savePanelState(this);
 }
 
@@ -4409,8 +4422,19 @@ void BibleView::setFontFamily(const QString &family)
         m_fontCombo->setCurrentFont(QFont(m_fontFamily));
         m_fontCombo->blockSignals(false);
     }
+    int anchorPos = -1;
+    int anchorY = 0;
+    if (m_textView && m_textView->document() && !m_textView->document()->isEmpty()
+        && m_textView->verticalScrollBar() && m_textView->verticalScrollBar()->value() > 0) {
+        const QTextCursor top = m_textView->cursorForPosition(QPoint(0, 0));
+        anchorPos = top.position();
+        anchorY = m_textView->cursorRect(top).top();
+    }
     applyTextStyle();
-    loadChapter();
+    if (anchorPos >= 0)
+        reloadChapterKeepingAnchor(anchorPos, anchorY);
+    else
+        loadChapter();
     savePanelState(this);
 }
 
@@ -4933,6 +4957,32 @@ void BibleView::reloadChapterPreservingScroll()
         int target = keepScroll;
         if (target > sb->maximum())
             target = int(keepRatio * sb->maximum() + 0.5);
+        sb->setValue(qBound(sb->minimum(), target, sb->maximum()));
+        if (m_showLupa && m_lupaActiveVerse > 0)
+            markActiveVerseSoft(m_lupaActiveVerse);
+    };
+    QTimer::singleShot(0, this, restore);
+    QTimer::singleShot(40, this, restore);
+}
+
+void BibleView::reloadChapterKeepingAnchor(int position, int yOffset)
+{
+    const bool prev = m_blockSettingsSave;
+    m_blockSettingsSave = true;
+    loadChapter();
+    m_blockSettingsSave = prev;
+    auto restore = [this, position, yOffset]() {
+        if (!m_textView || !m_textView->document() || !m_textView->verticalScrollBar())
+            return;
+        QTextDocument *doc = m_textView->document();
+        if (doc->isEmpty())
+            return;
+        const int pos = qBound(0, position, doc->characterCount() - 1);
+        QTextCursor c(doc);
+        c.setPosition(pos);
+        const QRect r = m_textView->cursorRect(c);
+        QScrollBar *sb = m_textView->verticalScrollBar();
+        const int target = sb->value() + r.top() - yOffset;
         sb->setValue(qBound(sb->minimum(), target, sb->maximum()));
         if (m_showLupa && m_lupaActiveVerse > 0)
             markActiveVerseSoft(m_lupaActiveVerse);

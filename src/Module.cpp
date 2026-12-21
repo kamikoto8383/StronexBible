@@ -2182,13 +2182,13 @@ QString result;
             if (!orig.isEmpty()) {
                 QString numberHtml = QString(
                     "<a name='v%1'></a>"
-                    "<sup style='font-weight:700; font-size:0.75em; color:#8a5a2b;'>%1</sup>")
+                    "<sup style='font-weight:700; font-size:1em; color:#8a5a2b;'>%1</sup>")
                     .arg(v);
                 if (showVerseMenu) {
                     numberHtml += QString(
                         "<a href='verseact:%2:%3:%1' style='color:#d4891a;text-decoration:none;"
                         "font-size:1.1em;margin-left:4px;vertical-align:middle;opacity:0.95;' "
-                        "title='Действия со стихом'><img src='lupa://icon' width='16' height='16' style='vertical-align:middle;margin:0 3px 0 2px;border:0' alt=''/></a>")
+                        "title='Действия со стихом'><img src='lupa://icon' width='24' height='24' style='vertical-align:middle;margin:0 4px 0 3px;border:0' alt=''/></a>")
                         .arg(v).arg(book).arg(chapter);
                 }
                 result += QString(
@@ -2214,7 +2214,7 @@ QString result;
             ? QString(
                   "<a href='verseact:%2:%3:%1' style='color:#d4891a;text-decoration:none;"
                   "font-size:1.1em;margin-left:4px;vertical-align:middle;opacity:0.95;' "
-                  "title='Действия со стихом'><img src='lupa://icon' width='16' height='16' style='vertical-align:middle;margin:0 3px 0 2px;border:0' alt=''/></a>")
+                  "title='Действия со стихом'><img src='lupa://icon' width='24' height='24' style='vertical-align:middle;margin:0 4px 0 3px;border:0' alt=''/></a>")
                   .arg(v).arg(book).arg(chapter)
             : QString();
         if (isCommentary) {
@@ -2224,7 +2224,7 @@ QString result;
         } else {
             numberHtml = QString(
                 "<a name='v%1'></a>"
-                "<sup style='font-weight:700; font-size:0.75em; color:#8a5a2b;'>%1</sup>")
+                "<sup style='font-weight:700; font-size:1em; color:#8a5a2b;'>%1</sup>")
                 .arg(v) + menuIcon;
         }
 

@@ -125,6 +125,7 @@ private slots:
 private:
     void loadChapter();
     void reloadChapterPreservingScroll();
+    void reloadChapterKeepingAnchor(int position, int yOffset);
     void updateFeatureButtons(bool strong, bool greek, bool paragraphs, bool lupa);
     static QString highlightTerms(const QString &escapedText, const QString &query);
     void applyTextStyle();
