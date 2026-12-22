@@ -2605,6 +2605,10 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
         return hits;
 
     static const QRegularExpression reTags(QStringLiteral("<[^>]+>"));
+    static const QRegularExpression reSup(QStringLiteral("<sup\\b[^>]*>.*?</sup>"),
+                                          QRegularExpression::CaseInsensitiveOption
+                                              | QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression reStrong(QStringLiteral("\\b[GHgh]\\s*\\d{1,5}[a-z]?\\b"));
     // фраза с гибкими пробелами в plain-тексте
     QRegularExpression phraseRe;
     if (isPhrase) {
@@ -2619,7 +2623,11 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
     while (q.next()) {
         QString raw = q.value(3).toString();
         QString plain = raw;
+        // Номера Стронга в <sup>...</sup> удаляем целиком (включая текст G4102),
+        // чтобы они не разрывали фразу из нескольких слов.
+        plain.replace(reSup, QStringLiteral(" "));
         plain.replace(reTags, QStringLiteral(" "));
+        plain.replace(reStrong, QString());
         plain.replace(QChar(0x00A0), QLatin1Char(' '));
         plain = plain.simplified();
 

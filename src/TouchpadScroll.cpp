@@ -86,6 +86,9 @@ bool TouchpadScrollFilter::eventFilter(QObject *watched, QEvent *event)
     QAbstractScrollArea *area = findScrollArea(watched);
     if (!area)
         return false;
+    // Список найденных мест сам обрабатывает колесо и тачпад.
+    if (area->property("smoothList").toBool())
+        return false;
 
     const QPoint pd = we->pixelDelta();
     double dx = 0.0;

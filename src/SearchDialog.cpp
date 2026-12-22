@@ -8,6 +8,12 @@
 #include <QCheckBox>
 #include <QPushButton>
 #include <QListWidget>
+#include <QAbstractItemView>
+#include <QPropertyAnimation>
+#include <QEasingCurve>
+#include <QScrollBar>
+#include <QWheelEvent>
+#include <QAbstractAnimation>
 #include <QLabel>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -17,6 +23,7 @@
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QApplication>
+#include <QClipboard>
 #include <QPalette>
 #include <QVector>
 #include <QMap>
@@ -49,6 +56,10 @@ static QString plainFromHtml(QString s)
     static const QRegularExpression reBr(QStringLiteral("<\\s*br\\s*/?\\s*>"),
                                          QRegularExpression::CaseInsensitiveOption);
     s.replace(reBr, QStringLiteral("\n"));
+    static const QRegularExpression reSup(QStringLiteral("<sup\\b[^>]*>.*?</sup>"),
+                                         QRegularExpression::CaseInsensitiveOption
+                                             | QRegularExpression::DotMatchesEverythingOption);
+    s.replace(reSup, QStringLiteral(" "));
     static const QRegularExpression reTags(QStringLiteral("<[^>]+>"));
     s.replace(reTags, QStringLiteral(" "));
     s.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "));
@@ -204,6 +215,99 @@ private:
     std::function<void(int)> m_onClick;
 };
 
+class SearchListWheelFilter : public QObject
+{
+public:
+    explicit SearchListWheelFilter(QListWidget *list, QObject *parent = nullptr)
+        : QObject(parent)
+        , m_list(list)
+        , m_bar(list ? list->verticalScrollBar() : nullptr)
+    {
+        if (m_bar) {
+            m_anim = new QPropertyAnimation(m_bar, "value", this);
+            m_anim->setDuration(150);
+            m_anim->setEasingCurve(QEasingCurve::OutCubic);
+        }
+    }
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override
+    {
+        Q_UNUSED(obj);
+        if (!m_list || !m_bar || event->type() != QEvent::Wheel)
+            return QObject::eventFilter(obj, event);
+
+        auto *we = static_cast<QWheelEvent *>(event);
+        const QPoint pd = we->pixelDelta();
+        const bool touchpad = !pd.isNull() || we->phase() != Qt::NoScrollPhase
+            || (we->angleDelta().y() != 0 && (qAbs(we->angleDelta().y()) % 120) != 0);
+
+        // Тачпад: плавная, замедленная прокрутка без рывков.
+        if (touchpad && !pd.isNull()) {
+            if (m_anim && m_anim->state() == QAbstractAnimation::Running)
+                m_anim->stop();
+            const double sens = 0.35;
+            int dy = qRound(pd.y() * sens);
+            const int cap = 48;
+            if (dy > cap) dy = cap;
+            if (dy < -cap) dy = -cap;
+            if (dy == 0)
+                return true;
+            const int target = qBound(m_bar->minimum(), m_bar->value() - dy, m_bar->maximum());
+            m_bar->setValue(target);
+            return true;
+        }
+
+        // Колёсико мыши: ровно один элемент списка за один щелчок.
+        const int angle = we->angleDelta().y();
+        if (angle == 0)
+            return QObject::eventFilter(obj, event);
+
+        if (m_list->count() <= 0)
+            return QObject::eventFilter(obj, event);
+
+        const int dir = (angle < 0) ? 1 : -1; // вниз увеличивает value
+        QListWidgetItem *topItem = m_list->itemAt(0, 2);
+        int targetRow = 0;
+        if (topItem) {
+            const int row = m_list->row(topItem);
+            const QRect r = m_list->visualItemRect(topItem);
+            if (dir > 0)
+                targetRow = row + 1;
+            else if (r.top() < -2)
+                targetRow = row;
+            else
+                targetRow = row - 1;
+        } else {
+            targetRow = (dir > 0) ? 0 : m_list->count() - 1;
+        }
+        targetRow = qBound(0, targetRow, m_list->count() - 1);
+        QListWidgetItem *targetItem = m_list->item(targetRow);
+        if (!targetItem)
+            return true;
+
+        const QRect vr = m_list->visualItemRect(targetItem);
+        const int contentTop = m_bar->value() + vr.top();
+        const int target = qBound(m_bar->minimum(), contentTop, m_bar->maximum());
+
+        if (m_anim) {
+            if (m_anim->state() == QAbstractAnimation::Running)
+                m_anim->stop();
+            m_anim->setStartValue(m_bar->value());
+            m_anim->setEndValue(target);
+            m_anim->start();
+        } else {
+            m_bar->setValue(target);
+        }
+        return true;
+    }
+
+private:
+    QListWidget *m_list = nullptr;
+    QScrollBar *m_bar = nullptr;
+    QPropertyAnimation *m_anim = nullptr;
+};
+
 SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *parent)
     : QDialog(parent)
     , m_manager(manager)
@@ -340,6 +444,12 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
     m_results = new QListWidget(leftPanel);
     m_results->setAlternatingRowColors(true);
     m_results->setWordWrap(true);
+    m_results->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_results->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_results->verticalScrollBar()->setSingleStep(24);
+    m_results->setProperty("smoothList", true);
+    auto *smooth = new SearchListWheelFilter(m_results, m_results);
+    m_results->viewport()->installEventFilter(smooth);
     leftLay->addWidget(m_results, 1);
 
     auto *rightPanel = new QWidget(splitter);
@@ -367,10 +477,13 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
     layout->addWidget(splitter, 1);
 
     auto *btnRow = new QHBoxLayout;
+    auto *copyBtn = new QPushButton(QString::fromUtf8("Копировать"), this);
+    copyBtn->setEnabled(false);
     auto *gotoBtn = new QPushButton(QString::fromUtf8("Открыть в основном окне"), this);
     gotoBtn->setEnabled(false);
     auto *closeBtn = new QPushButton(QString::fromUtf8("Закрыть"), this);
     btnRow->addStretch(1);
+    btnRow->addWidget(copyBtn);
     btnRow->addWidget(gotoBtn);
     btnRow->addWidget(closeBtn);
     layout->addLayout(btnRow);
@@ -383,10 +496,32 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
     });
     connect(closeBtn, &QPushButton::clicked, this, &QDialog::reject);
     connect(gotoBtn, &QPushButton::clicked, this, &SearchDialog::onActivate);
+    connect(copyBtn, &QPushButton::clicked, this, [this]() {
+        auto *it = m_results ? m_results->currentItem() : nullptr;
+        if (!it || !it->data(Qt::UserRole).isValid())
+            return;
+        Module *mod = reinterpret_cast<Module *>(it->data(Qt::UserRole).toULongLong());
+        const int book = it->data(Qt::UserRole + 1).toInt();
+        const int chapter = it->data(Qt::UserRole + 2).toInt();
+        const int verse = it->data(Qt::UserRole + 3).toInt();
+        if (!mod || !mod->isValid())
+            return;
+        const QString abbr = resultBookLabel(mod, book);
+        const QString header = QString::fromUtf8("%1 · %2 %3:%4")
+                                   .arg(mod->name(), abbr).arg(chapter).arg(verse);
+        QString text = plainFromHtml(mod->getVerseText(book, chapter, verse));
+        if (text.isEmpty())
+            text = QString::fromUtf8("Текст места не найден.");
+        QApplication::clipboard()->setText(header + QStringLiteral("\n") + text);
+        if (m_status)
+            m_status->setText(QString::fromUtf8("Скопировано в буфер обмена."));
+    });
     connect(m_results, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *) { onActivate(); });
     connect(m_results, &QListWidget::currentItemChanged, this,
-            [this, gotoBtn](QListWidgetItem *cur, QListWidgetItem *) {
-                gotoBtn->setEnabled(cur && cur->data(Qt::UserRole).isValid());
+            [this, gotoBtn, copyBtn](QListWidgetItem *cur, QListWidgetItem *) {
+                const bool ok = cur && cur->data(Qt::UserRole).isValid();
+                gotoBtn->setEnabled(ok);
+                copyBtn->setEnabled(ok);
                 updatePreview();
             });
 
@@ -636,6 +771,12 @@ void SearchDialog::runSearch()
         m_status->setText(QString::fromUtf8("Введите слово или фразу для поиска."));
         m_results->clear();
         m_target = SearchTarget();
+        m_statsFilter.clear();
+        m_statsData.clear();
+        if (m_stats)
+            static_cast<StatsBarWidget *>(m_stats)->setBars({});
+        if (m_detailsBtn)
+            m_detailsBtn->setEnabled(false);
         if (m_preview)
             m_preview->setPlainText(QString::fromUtf8(
                 "Выберите место в списке слева — здесь появится текст.\n"
