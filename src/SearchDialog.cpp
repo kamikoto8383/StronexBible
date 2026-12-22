@@ -87,6 +87,15 @@ static QString resultBookLabel(const Module *m, int bookId)
     return abbr;
 }
 
+static int bookCanonicalIndex(const QString &label)
+{
+    for (int c = 1; c <= 66; ++c) {
+        if (Module::bookAbbr(c) == label)
+            return c;
+    }
+    return 1000; // нестандартные книги — после канонических
+}
+
 class StatsBarWidget : public QWidget
 {
 public:
@@ -740,6 +749,10 @@ void SearchDialog::runSearch()
         m_statsData.append(qMakePair(it.key(), it.value()));
     std::sort(m_statsData.begin(), m_statsData.end(),
               [](const QPair<QString, int> &a, const QPair<QString, int> &b) {
+                  const int ia = bookCanonicalIndex(a.first);
+                  const int ib = bookCanonicalIndex(b.first);
+                  if (ia != ib)
+                      return ia < ib;
                   return a.second > b.second;
               });
     if (m_stats) {
