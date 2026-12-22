@@ -4103,6 +4103,7 @@ void BibleView::clearSearchHighlight(bool reloadChapter)
     m_highlightVerse = 0;
     const bool hadQuery = !m_lastSearchQuery.isEmpty();
     m_lastSearchQuery.clear();
+    m_searchWholeWord = false;
     m_lupaActiveVerse = 0;
     const int keepVerse = m_currentVerse;
     int keepScroll = 0;
@@ -4290,6 +4291,7 @@ void BibleView::activateBookmark(int index)
     m_pendingSnippet = snippet;
     // Не используем поиск по словам — только точная фраза закладки
     m_lastSearchQuery.clear();
+    m_searchWholeWord = false;
 
     goTo(book, chapter, 1);
 
@@ -5217,7 +5219,7 @@ void BibleView::loadChapter()
                               || type.contains(QLatin1String("concord"));
     int limit = isDictionary ? 100 : -1;
 
-    QString html = m_module->getChapterText(m_currentBook, m_currentChapter, m_lastSearchQuery, limit, m_showLupa);
+    QString html = m_module->getChapterText(m_currentBook, m_currentChapter, m_lastSearchQuery, limit, m_showLupa, m_searchWholeWord);
     // Поддержка функций модулем (для активности кнопок)
     const bool rawHasStrong = !isDictionary && !html.isEmpty()
         && (html.contains(QLatin1String("w:/?s=")) || html.contains(QLatin1String("strong.local"))
@@ -5393,10 +5395,11 @@ void BibleView::scrollToSearchMatch(const QString &query, int verse)
 }
 
 
-void BibleView::highlightSearchHit(const QString &query, int verse)
+void BibleView::highlightSearchHit(const QString &query, int verse, bool wholeWord)
 {
     m_highlightVerse = verse;
     m_lastSearchQuery = query.trimmed();
+    m_searchWholeWord = wholeWord;
     ++m_searchGen;
     const QString q = m_lastSearchQuery;
     const int gen = m_searchGen;

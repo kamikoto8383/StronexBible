@@ -873,7 +873,7 @@ void MainWindow::openSearchDialog(BibleView *view)
                         targetView->goToVerseAtTop(t.book, t.chapter, t.verse);
                     else {
                         targetView->goTo(t.book, t.chapter, t.verse);
-                        targetView->highlightSearchHit(t.query, t.verse);
+                        targetView->highlightSearchHit(t.query, t.verse, t.wholeWord);
                     }
                     raise();
                     activateWindow();

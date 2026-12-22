@@ -1360,7 +1360,7 @@ static QString annotateGreek(const QString &greek)
     return out.join(QString());
 }
 
-static QString highlightSearchTerms(const QString &escapedText, const QString &query)
+static QString highlightSearchTerms(const QString &escapedText, const QString &query, bool wholeWord = false)
 {
     if (query.trimmed().isEmpty() || escapedText.isEmpty())
         return escapedText;
@@ -1371,8 +1371,11 @@ static QString highlightSearchTerms(const QString &escapedText, const QString &q
     auto addMatches = [&](const QString &term) {
         if (term.isEmpty())
             return;
-        QRegularExpression re(QRegularExpression::escape(term),
-                              QRegularExpression::CaseInsensitiveOption);
+        QRegularExpression::PatternOptions opts = QRegularExpression::CaseInsensitiveOption;
+        QString pattern = QRegularExpression::escape(term);
+        if (wholeWord)
+            pattern = QStringLiteral("(?<!\\p{L})") + pattern + QStringLiteral("(?!\\p{L})");
+        QRegularExpression re(pattern, opts | QRegularExpression::UseUnicodePropertiesOption);
         auto it = re.globalMatch(escapedText);
         while (it.hasNext()) {
             auto m = it.next();
@@ -1932,7 +1935,7 @@ int Module::canonicalBookNumber(int bookId) const
     return 0;
 }
 
-QString Module::getChapterText(int book, int chapter, const QString &highlightQuery, int limit, bool enableVerseMenu) const
+QString Module::getChapterText(int book, int chapter, const QString &highlightQuery, int limit, bool enableVerseMenu, bool highlightWholeWord) const
 {
     if (!openDatabase())
         return {};
@@ -2145,7 +2148,7 @@ QString result;
         text.replace(QChar('\n'), QStringLiteral("<br>"));
 
         if (!highlightQuery.isEmpty())
-            text = highlightSearchTerms(text, highlightQuery);
+            text = highlightSearchTerms(text, highlightQuery, highlightWholeWord);
 
         // Кликабельные сноски [1], [t], [12]… → note://marker
         {
@@ -2511,7 +2514,7 @@ QVector<CrossRef> Module::lookupCrossRefs(int book, int chapter, int verse)
 // Поиск по всем книгам модуля (вся таблица verses, без фильтра по book/chapter)
 
 QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSensitive,
-                                  bool exactPhrase) const
+                                  bool exactPhrase, bool wholeWord) const
 {
     QVector<SearchHit> hits;
     if (!openDatabase() || query.trimmed().isEmpty())
@@ -2628,11 +2631,33 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
                 continue;
             }
         } else {
+            auto wholeWordContains = [&](const QString &text, const QString &word) {
+                int idx = 0;
+                while (true) {
+                    int pos = text.indexOf(word, idx, cs);
+                    if (pos < 0)
+                        return false;
+                    const int before = pos - 1;
+                    const int after = pos + word.size();
+                    const bool okBefore = (before < 0) || !text.at(before).isLetter();
+                    const bool okAfter = (after >= text.size()) || !text.at(after).isLetter();
+                    if (okBefore && okAfter)
+                        return true;
+                    idx = pos + 1;
+                }
+            };
             bool ok = true;
             for (const QString &w : words) {
-                if (!plain.contains(w, cs)) {
-                    ok = false;
-                    break;
+                if (wholeWord) {
+                    if (!wholeWordContains(plain, w)) {
+                        ok = false;
+                        break;
+                    }
+                } else {
+                    if (!plain.contains(w, cs)) {
+                        ok = false;
+                        break;
+                    }
                 }
             }
             if (!ok)

@@ -17,11 +17,17 @@
 #include <QApplication>
 #include <QPalette>
 #include <QVector>
+#include <QMap>
 #include <QSettings>
+#include <functional>
+#include <algorithm>
 #include <QDir>
 #include <QTimer>
 #include <QEvent>
 #include <QMouseEvent>
+#include <QPaintEvent>
+#include <QPainter>
+#include <QMessageBox>
 #include <QRegularExpression>
 
 static QSettings &searchSettings()
@@ -80,6 +86,96 @@ static QString resultBookLabel(const Module *m, int bookId)
         abbr = m->bookNameById(bookId);
     return abbr;
 }
+
+class StatsBarWidget : public QWidget
+{
+public:
+    struct Bar { QString label; int count; };
+    explicit StatsBarWidget(QWidget *parent = nullptr) : QWidget(parent) {}
+    void setBars(const QVector<Bar> &bars) { m_bars = bars; update(); }
+    const QVector<Bar> &bars() const { return m_bars; }
+    void setOnClick(std::function<void(int)> fn) { m_onClick = std::move(fn); }
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.fillRect(rect(), palette().base());
+        if (m_bars.isEmpty()) {
+            p.setPen(palette().text().color());
+            p.drawText(rect(), Qt::AlignCenter, QString::fromUtf8("Нет данных"));
+            return;
+        }
+        int maxCount = 1;
+        for (const auto &b : m_bars)
+            maxCount = qMax(maxCount, b.count);
+        const int margin = 6;
+        const int labelH = 16;
+        const int countH = 14;
+        const int plotH = height() - margin * 2 - labelH - countH;
+        const int n = m_bars.size();
+        const int barW = qMax(8, (width() - margin * 2) / qMax(1, n) - 4);
+        const int gap = 4;
+        int x = margin;
+        for (int i = 0; i < n; ++i) {
+            const int h = qMax(2, int((double)m_bars[i].count / maxCount * plotH));
+            const int y = margin + countH + (plotH - h);
+            QRect barRect(x, y, barW, h);
+            QColor c = QColor(0x4a, 0x7f, 0xb5);
+            p.fillRect(barRect, c);
+            p.setPen(palette().text().color());
+            p.drawText(QRect(x, margin, barW, countH), Qt::AlignCenter,
+                       QString::number(m_bars[i].count));
+            // подпись книги (сокращённо)
+            QString lbl = m_bars[i].label;
+            if (lbl.length() > 6)
+                lbl = lbl.left(5) + QStringLiteral(".");
+            p.drawText(QRect(x, height() - labelH - margin, barW, labelH),
+                       Qt::AlignCenter, lbl);
+            x += barW + gap;
+            if (x > width() - margin)
+                break;
+        }
+    }
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (m_onClick) {
+            int idx = barAt(e->pos());
+            if (idx >= 0)
+                m_onClick(idx);
+        }
+        QWidget::mousePressEvent(e);
+    }
+private:
+    int barAt(const QPoint &p) const
+    {
+        if (m_bars.isEmpty())
+            return -1;
+        int maxCount = 1;
+        for (const auto &b : m_bars)
+            maxCount = qMax(maxCount, b.count);
+        const int margin = 6;
+        const int labelH = 16;
+        const int countH = 14;
+        const int plotH = height() - margin * 2 - labelH - countH;
+        const int n = m_bars.size();
+        const int barW = qMax(8, (width() - margin * 2) / qMax(1, n) - 4);
+        const int gap = 4;
+        int x = margin;
+        for (int i = 0; i < n; ++i) {
+            const int h = qMax(2, int((double)m_bars[i].count / maxCount * plotH));
+            const int y = margin + countH + (plotH - h);
+            QRect barRect(x, y, barW, h);
+            if (barRect.contains(p))
+                return i;
+            x += barW + gap;
+            if (x > width() - margin)
+                break;
+        }
+        return -1;
+    }
+    QVector<Bar> m_bars;
+    std::function<void(int)> m_onClick;
+};
 
 SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *parent)
     : QDialog(parent)
@@ -164,9 +260,12 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
     auto *optionsRow = new QHBoxLayout;
     m_wholePhrase = new QCheckBox(QString::fromUtf8("Искать фразу целиком (слова подряд)"), this);
     m_caseSensitive = new QCheckBox(QString::fromUtf8("Искать с учётом регистра"), this);
+    m_wholeWord = new QCheckBox(QString::fromUtf8("Искать слово целиком"), this);
     optionsRow->addWidget(m_wholePhrase);
     optionsRow->addSpacing(14);
     optionsRow->addWidget(m_caseSensitive);
+    optionsRow->addSpacing(14);
+    optionsRow->addWidget(m_wholeWord);
     optionsRow->addStretch(1);
     layout->addLayout(optionsRow);
 
@@ -179,6 +278,19 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
     m_status = new QLabel(this);
     m_status->setStyleSheet(QStringLiteral("color:%1;").arg(th.muted().name()));
     layout->addWidget(m_status);
+
+    // Панель статистики поиска: столбики по книгам.
+    auto *statsRow = new QHBoxLayout;
+    statsRow->addWidget(new QLabel(QString::fromUtf8("Статистика поиска:"), this));
+    statsRow->addStretch(1);
+    m_detailsBtn = new QPushButton(QString::fromUtf8("Детали"), this);
+    statsRow->addWidget(m_detailsBtn);
+    layout->addLayout(statsRow);
+
+    m_stats = new StatsBarWidget(this);
+    m_stats->setMinimumHeight(130);
+    m_stats->setMaximumHeight(150);
+    layout->addWidget(m_stats);
 
     // Список найденных мест и соседняя панель просмотра.
     auto *splitter = new QSplitter(Qt::Horizontal, this);
@@ -242,6 +354,33 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
                 updatePreview();
             });
 
+    if (m_detailsBtn) {
+        connect(m_detailsBtn, &QPushButton::clicked, this, [this]() {
+            if (m_statsData.isEmpty()) {
+                QMessageBox::information(this, QString::fromUtf8("Статистика поиска"),
+                                        QString::fromUtf8("Нет данных."));
+                return;
+            }
+            QString txt;
+            for (const auto &p : m_statsData)
+                txt += QString::fromUtf8("%1 — %2\n").arg(p.first).arg(p.second);
+            QMessageBox::information(this, QString::fromUtf8("Статистика поиска"), txt);
+        });
+    }
+    if (m_stats) {
+        static_cast<StatsBarWidget *>(m_stats)->setOnClick([this](int idx) {
+            const auto &bars = static_cast<StatsBarWidget *>(m_stats)->bars();
+            if (idx < 0 || idx >= bars.size())
+                return;
+            const QString lbl = bars[idx].label;
+            if (m_statsFilter == lbl)
+                m_statsFilter.clear();
+            else
+                m_statsFilter = lbl;
+            applyStatsFilter();
+        });
+    }
+
     restoreSearchState();
     m_query->setFocus();
 }
@@ -271,6 +410,7 @@ void SearchDialog::saveSearchState()
     st.setValue(QStringLiteral("search/scope"), scope);
     st.setValue(QStringLiteral("search/case"), m_caseSensitive && m_caseSensitive->isChecked());
     st.setValue(QStringLiteral("search/wholePhrase"), m_wholePhrase && m_wholePhrase->isChecked());
+    st.setValue(QStringLiteral("search/wholeWord"), m_wholeWord && m_wholeWord->isChecked());
     st.sync();
 }
 
@@ -288,11 +428,12 @@ void SearchDialog::restoreSearchState()
         m_caseSensitive->setChecked(st.value(QStringLiteral("search/case"), false).toBool());
     if (m_wholePhrase)
         m_wholePhrase->setChecked(st.value(QStringLiteral("search/wholePhrase"), false).toBool());
+    if (m_wholeWord)
+        m_wholeWord->setChecked(st.value(QStringLiteral("search/wholeWord"), false).toBool());
     const QString q = st.value(QStringLiteral("search/query")).toString();
     if (!q.isEmpty() && m_query) {
         m_query->setText(q);
-        // Показываем прошлый результат поиска при открытии окна.
-        QTimer::singleShot(0, this, [this]() { runSearch(); });
+        // Не запускаем поиск автоматически — окно должно открываться быстро.
     }
 }
 
@@ -360,6 +501,63 @@ bool SearchDialog::eventFilter(QObject *watched, QEvent *event)
     return QDialog::eventFilter(watched, event);
 }
 
+static QString highlightPreviewText(const QString &escapedText, const QString &query, bool wholeWord)
+{
+    if (query.trimmed().isEmpty() || escapedText.isEmpty())
+        return escapedText;
+    struct Span { int start; int end; };
+    QList<Span> spans;
+    auto addMatches = [&](const QString &term) {
+        if (term.isEmpty()) return;
+        QString pattern = QRegularExpression::escape(term);
+        if (wholeWord && !term.contains(QLatin1Char(' ')))
+            pattern = QStringLiteral("(?<!\\p{L})") + pattern + QStringLiteral("(?!\\p{L})");
+        QRegularExpression re(pattern,
+                              QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+        auto it = re.globalMatch(escapedText);
+        while (it.hasNext()) {
+            auto m = it.next();
+            spans.append({(int)m.capturedStart(), (int)m.capturedEnd()});
+        }
+    };
+    const QString q = query.trimmed().simplified().toHtmlEscaped();
+    if (q.contains(QLatin1Char(' '))) {
+        addMatches(q);
+    }
+    if (spans.isEmpty()) {
+        const QStringList words = q.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        for (const QString &w : words) {
+            if (w.length() < 2) continue;
+            addMatches(w);
+        }
+    }
+    if (spans.isEmpty() && !q.contains(QLatin1Char(' ')) && q.length() >= 2)
+        addMatches(q);
+    if (spans.isEmpty())
+        return escapedText;
+    std::sort(spans.begin(), spans.end(), [](const Span &a, const Span &b){ return a.start < b.start; });
+    QList<Span> merged;
+    for (const Span &s : spans) {
+        if (merged.isEmpty() || s.start > merged.last().end)
+            merged.append(s);
+        else if (s.end > merged.last().end)
+            merged.last().end = s.end;
+    }
+    QString out;
+    int pos = 0;
+    for (const Span &s : merged) {
+        if (s.start > pos)
+            out += escapedText.mid(pos, s.start - pos);
+        out += QStringLiteral("<mark style=\"background:#fff3a0;color:#1a2a3a;padding:0 2px;border-radius:2px;font-weight:600;\">");
+        out += escapedText.mid(s.start, s.end - s.start);
+        out += QStringLiteral("</mark>");
+        pos = s.end;
+    }
+    if (pos < escapedText.size())
+        out += escapedText.mid(pos);
+    return out;
+}
+
 void SearchDialog::updatePreview()
 {
     if (!m_preview)
@@ -385,6 +583,8 @@ void SearchDialog::updatePreview()
         text = QString::fromUtf8("Текст места не найден.");
     const Theme &th = Theme::instance();
     QString body = text.toHtmlEscaped();
+    const bool wholeWord = m_wholeWord && m_wholeWord->isChecked();
+    body = highlightPreviewText(body, m_query ? m_query->text() : QString(), wholeWord);
     body.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
     m_preview->setHtml(QStringLiteral(
         "<div style='color:%1; font-weight:700; margin-bottom:6px;'>%2</div>"
@@ -433,11 +633,16 @@ void SearchDialog::runSearch()
     }
 
     m_results->clear();
+    m_statsFilter.clear();
+    m_statsData.clear();
+    if (m_stats)
+        static_cast<StatsBarWidget *>(m_stats)->setBars({});
     m_status->setText(QString::fromUtf8("Идёт поиск…"));
     QApplication::setOverrideCursor(Qt::WaitCursor);
 
     const bool cs = m_caseSensitive && m_caseSensitive->isChecked();
     const bool exact = m_wholePhrase && m_wholePhrase->isChecked();
+    const bool wholeWord = m_wholeWord && m_wholeWord->isChecked();
     const int perModule = 300;
     const int totalCap = 1000;
     int total = 0;
@@ -445,6 +650,7 @@ void SearchDialog::runSearch()
     bool capped = false;
     m_results->setUpdatesEnabled(false);
 
+    QMap<QString, int> counts;
     auto addHit = [&](Module *m, const SearchHit &h, const QString &hlQuery) -> bool {
         const QString abbr = resultBookLabel(m, h.book);
         const QString place = QString::fromUtf8("%1 %2:%3").arg(abbr).arg(h.chapter).arg(h.verse);
@@ -457,7 +663,10 @@ void SearchDialog::runSearch()
         it->setData(Qt::UserRole + 3, h.verse);
         it->setData(Qt::UserRole + 4, hlQuery);
         it->setData(Qt::UserRole + 5, place);
+        it->setData(Qt::UserRole + 6, abbr);
+        it->setData(Qt::UserRole + 7, wholeWord);
         it->setToolTip(QString::fromUtf8("%1\n%2").arg(m->name(), place));
+        counts[abbr]++;
         ++total;
         return total >= totalCap;
     };
@@ -512,7 +721,7 @@ void SearchDialog::runSearch()
 
     if (!refMatched) {
         for (Module *m : mods) {
-            const auto hits = m->search(q, perModule, cs, exact);
+            const auto hits = m->search(q, perModule, cs, exact, wholeWord);
             if (hits.isEmpty())
                 continue;
             ++modsHit;
@@ -525,6 +734,25 @@ void SearchDialog::runSearch()
             if (capped)
                 break;
         }
+    }
+
+    // Статистика по книгам
+    m_statsData.clear();
+    for (auto it = counts.begin(); it != counts.end(); ++it)
+        m_statsData.append(qMakePair(it.key(), it.value()));
+    std::sort(m_statsData.begin(), m_statsData.end(),
+              [](const QPair<QString, int> &a, const QPair<QString, int> &b) {
+                  return a.second > b.second;
+              });
+    if (m_stats) {
+        QVector<StatsBarWidget::Bar> bars;
+        for (const auto &p : m_statsData) {
+            StatsBarWidget::Bar b;
+            b.label = p.first;
+            b.count = p.second;
+            bars.append(b);
+        }
+        static_cast<StatsBarWidget *>(m_stats)->setBars(bars);
     }
 
     m_results->setUpdatesEnabled(true);
@@ -541,9 +769,24 @@ void SearchDialog::runSearch()
         m_status->setText(QString::fromUtf8("Найдено %1 в %2 модулях (из %3).")
                               .arg(total).arg(modsHit).arg(mods.size()));
     }
+    applyStatsFilter();
     if (m_results->count() > 0)
         m_results->setCurrentRow(0);
     updatePreview();
+}
+
+void SearchDialog::applyStatsFilter()
+{
+    if (!m_results)
+        return;
+    for (int i = 0; i < m_results->count(); ++i) {
+        auto *it = m_results->item(i);
+        if (!it)
+            continue;
+        const QString book = it->data(Qt::UserRole + 6).toString();
+        bool visible = m_statsFilter.isEmpty() || book == m_statsFilter;
+        it->setHidden(!visible);
+    }
 }
 
 void SearchDialog::onActivate()
@@ -556,5 +799,6 @@ void SearchDialog::onActivate()
     m_target.chapter = it->data(Qt::UserRole + 2).toInt();
     m_target.verse = it->data(Qt::UserRole + 3).toInt();
     m_target.query = it->data(Qt::UserRole + 4).toString();
+    m_target.wholeWord = it->data(Qt::UserRole + 7).toBool();
     emit navigateRequested(m_target);
 }

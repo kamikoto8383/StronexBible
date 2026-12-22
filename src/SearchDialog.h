@@ -3,6 +3,8 @@
 
 #include <QDialog>
 #include <QString>
+#include <QVector>
+#include <QPair>
 
 class QLineEdit;
 class QListWidget;
@@ -23,6 +25,7 @@ struct SearchTarget {
     int chapter = 0;
     int verse = 0;
     QString query;
+    bool wholeWord = false;
 };
 
 class SearchDialog : public QDialog
@@ -43,6 +46,7 @@ private slots:
     void runSearch();
     void onActivate();
     void updatePreview();
+    void applyStatsFilter();
 
 private:
     static bool parseReference(const QString &q, QString *bookOut, int *chapterOut,
@@ -59,10 +63,15 @@ private:
     QRadioButton *m_scopeBible = nullptr;
     QCheckBox *m_caseSensitive = nullptr;
     QCheckBox *m_wholePhrase = nullptr;
+    QCheckBox *m_wholeWord = nullptr;
     QPushButton *m_searchBtn = nullptr;
     QListWidget *m_results = nullptr;
     QTextBrowser *m_preview = nullptr;
     QLabel *m_status = nullptr;
+    QWidget *m_stats = nullptr;
+    QPushButton *m_detailsBtn = nullptr;
+    QString m_statsFilter;
+    QVector<QPair<QString, int>> m_statsData;
     QLabel *m_currentLabel = nullptr;
     SearchTarget m_target;
 };

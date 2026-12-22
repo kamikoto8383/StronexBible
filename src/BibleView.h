@@ -51,7 +51,7 @@ public:
     void activateBookmark(int index);
     void clearBookmarksForCurrentModule();
     /** Подсветить и прокрутить к найденному слову после goTo(). */
-    void highlightSearchHit(const QString &query, int verse);
+    void highlightSearchHit(const QString &query, int verse, bool wholeWord = false);
     /** Записать текущее место чтения в историю (для словарей, энциклопедий). */
     void recordHistoryPlace();
     void refreshHistoryList();
@@ -150,6 +150,7 @@ private:
     bool m_showLupa = false;
     int m_lupaActiveVerse = 0; // стих с бледно-оранжевым фоном после лупы
     QString m_lastSearchQuery;
+    bool m_searchWholeWord = false;
     int m_searchGen = 0; // отмена отложенных scrollToSearchMatch
     int m_highlightVerse = 0;
     QString m_pendingSnippet;

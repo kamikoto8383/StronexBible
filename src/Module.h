@@ -85,7 +85,7 @@ public:
     QString getVerseText(int book, int chapter, int verse) const;
     /** limit < 0 — без ограничения (для словарей передаётся 100). */
     QString getChapterText(int book, int chapter, const QString &highlightQuery = QString(),
-                           int limit = -1, bool enableVerseMenu = false) const;
+                           int limit = -1, bool enableVerseMenu = false, bool highlightWholeWord = false) const;
     int chapterCount(int book) const;
     int verseCount(int book, int chapter) const;
     /** Реально существующие номера глав (может включать 0 — «Введение»). */
@@ -96,7 +96,7 @@ public:
     QVector<QPair<int, int>> paragraphRanges(int book, int chapter) const;
 
     QVector<SearchHit> search(const QString &query, int limit = 50, bool caseSensitive = false,
-                              bool exactPhrase = false) const;
+                              bool exactPhrase = false, bool wholeWord = false) const;
 
     static bool createTestModule(const QString &targetDir);
     static bool createInterlinearModule(const QString &targetDir);
