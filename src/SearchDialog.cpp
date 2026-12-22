@@ -126,7 +126,7 @@ protected:
         p.fillRect(rect(), palette().base());
         if (m_bars.isEmpty()) {
             p.setPen(palette().text().color());
-            p.drawText(rect(), Qt::AlignCenter, QString::fromUtf8("Нет данных"));
+            p.drawText(rect(), Qt::AlignCenter, QString::fromUtf8(        "Статистика появится после поиска"));
             return;
         }
         int maxCount = 1;
@@ -298,6 +298,7 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
 
     m_status = new QLabel(this);
     m_status->setStyleSheet(QStringLiteral("color:%1;").arg(th.muted().name()));
+    m_status->setText(QString::fromUtf8("Введите слово или фразу и нажмите «Найти»."));
     layout->addWidget(m_status);
 
     // Панель статистики поиска: столбики по книгам.
@@ -305,6 +306,7 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
     statsRow->addWidget(new QLabel(QString::fromUtf8("Статистика поиска:"), this));
     statsRow->addStretch(1);
     m_detailsBtn = new QPushButton(QString::fromUtf8("Детали"), this);
+    m_detailsBtn->setEnabled(false);
     statsRow->addWidget(m_detailsBtn);
     layout->addLayout(statsRow);
 
@@ -782,6 +784,8 @@ void SearchDialog::runSearch()
         }
         static_cast<StatsBarWidget *>(m_stats)->setBars(bars);
     }
+    if (m_detailsBtn)
+        m_detailsBtn->setEnabled(!m_statsData.isEmpty());
 
     m_results->setUpdatesEnabled(true);
     QApplication::restoreOverrideCursor();
