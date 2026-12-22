@@ -651,8 +651,11 @@ void SearchDialog::runSearch()
     m_results->setUpdatesEnabled(false);
 
     QMap<QString, int> counts;
-    auto addHit = [&](Module *m, const SearchHit &h, const QString &hlQuery) -> bool {
+    auto addHit = [&](Module *m, const SearchHit &h, const QString &hlQuery) {
         const QString abbr = resultBookLabel(m, h.book);
+        counts[abbr]++;
+        if (total >= totalCap)
+            return;
         const QString place = QString::fromUtf8("%1 %2:%3").arg(abbr).arg(h.chapter).arg(h.verse);
         const QString label = QString::fromUtf8("%1 · %2 — %3").arg(m->name(), place, h.snippet);
         auto *it = new QListWidgetItem(label, m_results);
@@ -666,9 +669,7 @@ void SearchDialog::runSearch()
         it->setData(Qt::UserRole + 6, abbr);
         it->setData(Qt::UserRole + 7, wholeWord);
         it->setToolTip(QString::fromUtf8("%1\n%2").arg(m->name(), place));
-        counts[abbr]++;
         ++total;
-        return total >= totalCap;
     };
 
     // Ссылка с сокращением книги: «Ин 3:16», «1 Кор 13:4», «Пс 22».
@@ -703,12 +704,12 @@ void SearchDialog::runSearch()
                 h.verse = v;
                 h.bookName = m->bookNameById(bookId);
                 h.snippet = text.length() > 140 ? text.left(137) + QStringLiteral("…") : text;
-                if (addHit(m, h, QString())) {
+                addHit(m, h, QString());
+                added = true;
+                if (total >= totalCap) {
                     capped = true;
-                    added = true;
                     break;
                 }
-                added = true;
                 if (++perMod >= perModule)
                     break;
             }
@@ -721,18 +722,15 @@ void SearchDialog::runSearch()
 
     if (!refMatched) {
         for (Module *m : mods) {
-            const auto hits = m->search(q, perModule, cs, exact, wholeWord);
+            const auto hits = m->search(q, 0, cs, exact, wholeWord);
             if (hits.isEmpty())
                 continue;
             ++modsHit;
             for (const auto &h : hits) {
-                if (addHit(m, h, q)) {
-                    capped = true;
-                    break;
-                }
+                addHit(m, h, q);
             }
-            if (capped)
-                break;
+            if (total >= totalCap)
+                capped = true;
         }
     }
 

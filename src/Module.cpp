@@ -2594,7 +2594,7 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
     }
 
     sql += QStringLiteral(" ORDER BY book, chapter, verse LIMIT ?");
-    binds << (limit <= 0 ? 8000 : qMax(limit * 3, 200)); // запас под фильтр фразы
+    binds << (limit <= 0 ? -1 : qMax(limit * 3, 200)); // -1 = без ограничения
 
     QSqlQuery q(m_db);
     if (!q.prepare(sql))
