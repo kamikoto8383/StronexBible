@@ -152,6 +152,30 @@ if [ "$MAKE_DEB" -eq 1 ]; then
     mkdir -p "$STAGE/usr/share/bibleapp"
     cp -r resources/. "$STAGE/usr/share/bibleapp/"
 
+    # Озвучка Strong: распаковать части resources/audio_parts/*.tar.gz
+    # в /usr/share/bibleapp/audio; сами архивы в пакет не класть.
+    AUDIO_PARTS_DIR="$STAGE/usr/share/bibleapp/audio_parts"
+    shopt -s nullglob
+    AUDIO_PARTS=("$AUDIO_PARTS_DIR"/stronex-audio-part*.tar.gz)
+    shopt -u nullglob
+    if [ "${#AUDIO_PARTS[@]}" -eq 0 ]; then
+        echo "✗ Не найдены части озвучки Strong в $AUDIO_PARTS_DIR" >&2
+        exit 1
+    fi
+    echo "==> Озвучка Strong: распаковка ${#AUDIO_PARTS[@]} частей..."
+    rm -rf "$STAGE/usr/share/bibleapp/audio"
+    for part in "${AUDIO_PARTS[@]}"; do
+        tar -xzf "$part" -C "$STAGE/usr/share/bibleapp"
+    done
+    rm -rf "$AUDIO_PARTS_DIR"
+    AUDIO_MP3="$(find "$STAGE/usr/share/bibleapp/audio" -type f -name '*.mp3' | wc -l)"
+    AUDIO_TXT="$(find "$STAGE/usr/share/bibleapp/audio" -type f -name '*.txt' | wc -l)"
+    echo "    файлов озвучки: mp3=$AUDIO_MP3, txt=$AUDIO_TXT"
+    if [ "$AUDIO_MP3" -ne 14196 ] || [ "$AUDIO_TXT" -ne 14196 ]; then
+        echo "✗ Неполная озвучка Strong: ожидалось 14196 mp3 и 14196 txt" >&2
+        exit 1
+    fi
+
     # Ярлык
     mkdir -p "$STAGE/usr/share/applications"
     cat > "$STAGE/usr/share/applications/bibleapp.desktop" <<'DESK'

@@ -489,7 +489,8 @@ ModuleCategory Module::category() const
         inName(QString::fromUtf8("симфон")) || inName(QLatin1String("symphony"))
         || inName(QLatin1String("concord")) || inName(QString::fromUtf8("конкорданс"));
     const bool nameEncyclopedia =
-        inName(QString::fromUtf8("энциклопед")) || inName(QLatin1String("encyclop"));
+        inName(QString::fromUtf8("энциклопед")) || inName(QLatin1String("encyclop"))
+        || inName(QString::fromUtf8("брокгауз")) || inName(QLatin1String("brockhaus"));
     const bool nameDictionary =
         inName(QString::fromUtf8("словарь")) || inName(QString::fromUtf8("словарн"))
         || inName(QString::fromUtf8("заимствован")) || inName(QString::fromUtf8("редких слов"))
@@ -5104,6 +5105,35 @@ QString Module::wordStudyTranslit(const QString &strongNumIn)
     return {};
 }
 
+QString Module::wordStudyPron(const QString &strongNumIn)
+{
+    const QString strongNum = strongNumIn.trimmed().toUpper();
+    if (strongNum.isEmpty())
+        return {};
+    const QString path = wordStudyDbPath();
+    if (path.isEmpty())
+        return {};
+    static QSqlDatabase db;
+    static QString conn = QStringLiteral("wordstudy_pron_conn");
+    static QString lastPath;
+    if (lastPath != path) {
+        if (db.isOpen()) db.close();
+        if (QSqlDatabase::contains(conn)) QSqlDatabase::removeDatabase(conn);
+        db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+        db.setDatabaseName(path);
+        db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+        if (!db.open()) return {};
+        lastPath = path;
+    }
+    if (!db.isOpen()) return {};
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("SELECT pron FROM strong WHERE num=? LIMIT 1"));
+    q.addBindValue(strongNum);
+    if (q.exec() && q.next())
+        return q.value(0).toString().trimmed();
+    return {};
+}
+
 QString Module::wordStudyLemma(const QString &strongNumIn)
 {
     const QString strongNum = strongNumIn.trimmed().toUpper();
@@ -5218,7 +5248,11 @@ QString Module::wordStudyAudioCaption(const QString &strongNumIn)
     if (strongNum.isEmpty())
         return {};
     const QString lemma = wordStudyLemma(strongNum);
-    const QString tr = wordStudyTranslit(strongNum);
+    // Показываем русскую практическую транскрипцию — она совпадает с озвучкой;
+    // латинская транслитерация расходилась со звуком.
+    QString tr = wordStudyPron(strongNum);
+    if (tr.isEmpty())
+        tr = wordStudyTranslit(strongNum);
     // sidecar рядом с mp3: текст, который реально записан в файл
     QString spokenFromFile;
     const QString audio = wordStudyAudioPath(strongNum);

@@ -85,6 +85,7 @@ static QString g_strongPrefix;
 //  Кодировки и INI
 // ============================================================================
 
+#include "cp1251_table.h"
 static QString decodeBytesWithHint(const QByteArray &data, const QString &hint = QString())
 {
     QByteArray raw = data;
@@ -111,14 +112,14 @@ static QString decodeBytesWithHint(const QByteArray &data, const QString &hint =
     };
 
     if (h.contains("1251") || h.contains("cp1251") || h.contains("windows-1251")) {
-        QString s = tryDecoder("Windows-1251");
-        if (!s.isEmpty())
-            return s;
+        QString s = decodeCp1251(raw);
+        s.remove(QChar(0xFEFF));
+        return s;
     }
     if (h.contains("koi8")) {
-        QString s = tryDecoder("KOI8-R");
-        if (!s.isEmpty())
-            return s;
+        QString s = decodeKoi8r(raw);
+        s.remove(QChar(0xFEFF));
+        return s;
     }
     if (h.contains("utf-8") || h.contains("utf8")) {
         QString s = QString::fromUtf8(raw);
@@ -135,23 +136,24 @@ static QString decodeBytesWithHint(const QByteArray &data, const QString &hint =
         return utf8;
     }
 
-    QString cp1251 = tryDecoder("Windows-1251");
-    if (!cp1251.isEmpty()) {
-        const int bad = cp1251.count(QChar::ReplacementCharacter);
-        if (bad < utf8Bad) {
-            cp1251.remove(QChar(0xFEFF));
-            return cp1251;
+    // Qt 6.2 QStringDecoder не поддерживает cp1251/koi8 — декодируем вручную.
+    // Выбираем кодировку по большему числу кириллических букв.
+    QString cp1251 = decodeCp1251(raw);
+    QString koi8 = decodeKoi8r(raw);
+    auto cyrCount = [](const QString &s) {
+        int n = 0;
+        for (QChar c : s) {
+            ushort u = c.unicode();
+            if ((u >= 0x0400 && u <= 0x04FF) || (u >= 0x0500 && u <= 0x052F))
+                ++n;
         }
-    }
-
-    QString koi8 = tryDecoder("KOI8-R");
-    if (!koi8.isEmpty()) {
-        const int bad = koi8.count(QChar::ReplacementCharacter);
-        if (bad < utf8Bad) {
-            koi8.remove(QChar(0xFEFF));
-            return koi8;
-        }
-    }
+        return n;
+    };
+    int c1 = cyrCount(cp1251);
+    int ck = cyrCount(koi8);
+    QString chosen = (ck > c1) ? koi8 : cp1251;
+    chosen.remove(QChar(0xFEFF));
+    return chosen;
 
     utf8.remove(QChar(0xFEFF));
     return utf8;
@@ -1023,45 +1025,101 @@ static QString cleanInlineHtml(QString html, bool strongLinks)
     html = decodeHtmlEntities(html);
 
     if (strongLinks) {
+        // Применяем замену только к тексту вне HTML-тегов: иначе цифры
+        // внутри атрибутов (например 500 в font-weight:500) превращались
+        // в номера Стронга и ломали разметку.
+        auto transformOutsideTags = [&](const QRegularExpression &re, auto replacer) {
+            QString result;
+            result.reserve(html.size());
+            QString textBuf;
+            int i = 0;
+            auto flushText = [&]() {
+                if (textBuf.isEmpty())
+                    return;
+                QString seg;
+                seg.reserve(textBuf.size());
+                int pos = 0;
+                auto it = re.globalMatch(textBuf);
+                while (it.hasNext()) {
+                    const auto m = it.next();
+                    seg += textBuf.mid(pos, m.capturedStart() - pos);
+                    seg += replacer(m);
+                    pos = m.capturedEnd();
+                }
+                seg += textBuf.mid(pos);
+                result += seg;
+                textBuf.clear();
+            };
+            while (i < html.size()) {
+                if (html.at(i) == QLatin1Char('<')) {
+                    flushText();
+                    const int gt = html.indexOf(QLatin1Char('>'), i);
+                    if (gt < 0) {
+                        result += html.mid(i);
+                        i = html.size();
+                        break;
+                    }
+                    result += html.mid(i, gt - i + 1);
+                    i = gt + 1;
+                } else {
+                    textBuf += html.at(i);
+                    ++i;
+                }
+            }
+            flushText();
+            return result;
+        };
+
         // Номера Стронга — маленькие кликабельные надстрочные ссылки
         static const QRegularExpression reStrong(QStringLiteral("\\b([HG]\\d{1,5})\\b"),
                                                  QRegularExpression::CaseInsensitiveOption);
-        QString out;
-        out.reserve(html.size());
-        int pos = 0;
-        auto it = reStrong.globalMatch(html);
-        while (it.hasNext()) {
-            const auto m = it.next();
-            out += html.mid(pos, m.capturedStart() - pos);
-            out += strongLinkHtml(m.captured(1));
-            pos = m.capturedEnd();
-        }
-        out += html.mid(pos);
-        html = out;
+        html = transformOutsideTags(reStrong, [&](const QRegularExpressionMatch &m) {
+            return strongLinkHtml(m.captured(1));
+        });
 
         // В некоторых модулях номера Стронга записаны без H/G (07225, 2424)
         if (!g_strongPrefix.isEmpty()) {
             static const QRegularExpression rePlainStrong(QStringLiteral("\\b(\\d{3,5})\\b"));
-            QString out2;
-            out2.reserve(html.size());
-            int pos2 = 0;
-            auto it2 = rePlainStrong.globalMatch(html);
-            while (it2.hasNext()) {
-                const auto m = it2.next();
-                out2 += html.mid(pos2, m.capturedStart() - pos2);
+            html = transformOutsideTags(rePlainStrong, [&](const QRegularExpressionMatch &m) {
                 QString digits = m.captured(1);
                 while (digits.size() > 1 && digits.startsWith(QLatin1Char('0')))
                     digits.remove(0, 1);
-                out2 += strongLinkHtml(g_strongPrefix + digits);
-                pos2 = m.capturedEnd();
-            }
-            out2 += html.mid(pos2);
-            html = out2;
+                return strongLinkHtml(g_strongPrefix + digits);
+            });
         }
     } else {
         static const QRegularExpression reStrong(QStringLiteral("\\b[HG]\\d{1,5}\\b"),
                                                  QRegularExpression::CaseInsensitiveOption);
-        html.replace(reStrong, QStringLiteral(" "));
+        QString out;
+        out.reserve(html.size());
+        QString textBuf;
+        int i = 0;
+        auto flushText = [&]() {
+            if (textBuf.isEmpty())
+                return;
+            QString seg = textBuf;
+            seg.replace(reStrong, QStringLiteral(" "));
+            out += seg;
+            textBuf.clear();
+        };
+        while (i < html.size()) {
+            if (html.at(i) == QLatin1Char('<')) {
+                flushText();
+                const int gt = html.indexOf(QLatin1Char('>'), i);
+                if (gt < 0) {
+                    out += html.mid(i);
+                    i = html.size();
+                    break;
+                }
+                out += html.mid(i, gt - i + 1);
+                i = gt + 1;
+            } else {
+                textBuf += html.at(i);
+                ++i;
+            }
+        }
+        flushText();
+        html = out;
     }
 
     // Пустые парные теги
@@ -2172,6 +2230,12 @@ static bool parseBookFile(const QString &htmlPath, int bookId, const IniBook &bo
     QString content = decodeBytesWithHint(f.readAll(), ini.get(QStringLiteral("defaultencoding")));
     content.remove(QChar(0xFEFF));
 
+    if (strongLinks && !g_strongPrefix.isEmpty()) {
+        static const QRegularExpression rePrefixed(QStringLiteral("\\b[GH]\\d{3,5}\\b"), QRegularExpression::CaseInsensitiveOption);
+        if (rePrefixed.match(content).hasMatch())
+            g_strongPrefix.clear();
+    }
+
     static const QRegularExpression reScript(
         QStringLiteral("<script[^>]*>.*?</script>"),
         QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
@@ -2552,8 +2616,11 @@ ConversionResult Converter::analyze(const QString &bibleQuoteModulePath) const
     if (!dictionaryModule)
         completeBooksFromDirectory(bibleQuoteModulePath, ini);
     result.success = true;
-    result.detectedName = ini.get(QStringLiteral("biblename"),
-                                  QFileInfo(bibleQuoteModulePath).fileName());
+    result.detectedName = ini.get(QStringLiteral("biblename"));
+    if (result.detectedName.isEmpty())
+        result.detectedName = ini.get(QStringLiteral("modulename"));
+    if (result.detectedName.isEmpty())
+        result.detectedName = QFileInfo(bibleQuoteModulePath).fileName();
     result.detectedType = dictionaryModule ? QStringLiteral("dictionary")
                                            : detectModuleType(ini);
     result.booksExpected = ini.books.size();

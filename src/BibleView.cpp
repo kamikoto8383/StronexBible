@@ -6724,11 +6724,16 @@ void BibleView::onAnchorClicked(const QUrl &url)
             html = head + html;
         }
 
-        // Транслитерация
+        // Произношение (русская практическая транскрипция, совпадает с озвучкой)
         if (!strongNorm.isEmpty()) {
-            const QString tr = Module::wordStudyTranslit(strongNorm);
+            QString tr = Module::wordStudyPron(strongNorm);
+            QString label = QStringLiteral("Произношение");
+            if (tr.isEmpty()) {
+                tr = Module::wordStudyTranslit(strongNorm);
+                label = QStringLiteral("Транслитерация");
+            }
             if (!tr.isEmpty())
-                html += QStringLiteral("<div style='margin:6px 0;color:#6a5a42;font-size:13px;'><i>Транслитерация: %1</i></div>").arg(tr.toHtmlEscaped());
+                html += QStringLiteral("<div style='margin:6px 0;color:#6a5a42;font-size:13px;'><i>%1: %2</i></div>").arg(label, tr.toHtmlEscaped());
         }
         // Вхождения слова по всей Библии (word study)
         if (!strongNorm.isEmpty()) {
