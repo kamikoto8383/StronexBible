@@ -108,9 +108,13 @@ public:
         const int barW = 30;
         const int gap = 6;
         const int margin = 6;
-        setMinimumWidth(margin * 2 + n * (barW + gap));
+        m_minWidth = margin * 2 + n * (barW + gap);
+        setMinimumWidth(m_minWidth);
+        setMinimumHeight(180);
+        updateGeometry();
         update();
     }
+    QSize sizeHint() const override { return QSize(qMax(m_minWidth, 100), 200); }
     const QVector<Bar> &bars() const { return m_bars; }
     void setOnClick(std::function<void(int)> fn) { m_onClick = std::move(fn); }
 protected:
@@ -188,6 +192,7 @@ private:
         return -1;
     }
     QVector<Bar> m_bars;
+    int m_minWidth = 0;
     std::function<void(int)> m_onClick;
 };
 
