@@ -128,9 +128,7 @@ protected:
         QPainter p(this);
         p.fillRect(rect(), palette().base());
                 if (m_bars.isEmpty()) {
-            p.setPen(palette().text().color());
-            p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
-                       QString::fromUtf8("Статистика появится после поиска"));
+            p.fillRect(rect(), palette().base());
             return;
         }
         int maxCount = 1;
