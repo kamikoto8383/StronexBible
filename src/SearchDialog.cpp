@@ -12,6 +12,7 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QSplitter>
+#include <QScrollArea>
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QApplication>
@@ -101,7 +102,15 @@ class StatsBarWidget : public QWidget
 public:
     struct Bar { QString label; int count; };
     explicit StatsBarWidget(QWidget *parent = nullptr) : QWidget(parent) {}
-    void setBars(const QVector<Bar> &bars) { m_bars = bars; update(); }
+    void setBars(const QVector<Bar> &bars) {
+        m_bars = bars;
+        const int n = m_bars.size();
+        const int barW = 30;
+        const int gap = 6;
+        const int margin = 6;
+        setMinimumWidth(margin * 2 + n * (barW + gap));
+        update();
+    }
     const QVector<Bar> &bars() const { return m_bars; }
     void setOnClick(std::function<void(int)> fn) { m_onClick = std::move(fn); }
 protected:
@@ -122,8 +131,8 @@ protected:
         const int countH = 14;
         const int plotH = height() - margin * 2 - labelH - countH;
         const int n = m_bars.size();
-        const int barW = qMax(8, (width() - margin * 2) / qMax(1, n) - 4);
-        const int gap = 4;
+        const int barW = 30;
+        const int gap = 6;
         int x = margin;
         for (int i = 0; i < n; ++i) {
             const int h = qMax(2, int((double)m_bars[i].count / maxCount * plotH));
@@ -141,8 +150,6 @@ protected:
             p.drawText(QRect(x, height() - labelH - margin, barW, labelH),
                        Qt::AlignCenter, lbl);
             x += barW + gap;
-            if (x > width() - margin)
-                break;
         }
     }
     void mousePressEvent(QMouseEvent *e) override
@@ -167,8 +174,8 @@ private:
         const int countH = 14;
         const int plotH = height() - margin * 2 - labelH - countH;
         const int n = m_bars.size();
-        const int barW = qMax(8, (width() - margin * 2) / qMax(1, n) - 4);
-        const int gap = 4;
+        const int barW = 30;
+        const int gap = 6;
         int x = margin;
         for (int i = 0; i < n; ++i) {
             const int h = qMax(2, int((double)m_bars[i].count / maxCount * plotH));
@@ -177,8 +184,6 @@ private:
             if (barRect.contains(p))
                 return i;
             x += barW + gap;
-            if (x > width() - margin)
-                break;
         }
         return -1;
     }
@@ -296,10 +301,15 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
     statsRow->addWidget(m_detailsBtn);
     layout->addLayout(statsRow);
 
-    m_stats = new StatsBarWidget(this);
-    m_stats->setMinimumHeight(180);
-    m_stats->setMaximumHeight(260);
-    layout->addWidget(m_stats);
+    m_statsScroll = new QScrollArea(this);
+    m_statsScroll->setWidgetResizable(false);
+    m_statsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    m_statsScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_stats = new StatsBarWidget();
+    m_statsScroll->setWidget(m_stats);
+    m_statsScroll->setMinimumHeight(200);
+    m_statsScroll->setMaximumHeight(280);
+    layout->addWidget(m_statsScroll);
 
     // Список найденных мест и соседняя панель просмотра.
     auto *splitter = new QSplitter(Qt::Horizontal, this);

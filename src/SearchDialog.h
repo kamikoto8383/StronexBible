@@ -14,6 +14,7 @@ class QCheckBox;
 class QRadioButton;
 class QPushButton;
 class QTextBrowser;
+class QScrollArea;
 class QEvent;
 class Module;
 class ModuleManager;
@@ -69,6 +70,7 @@ private:
     QTextBrowser *m_preview = nullptr;
     QLabel *m_status = nullptr;
     QWidget *m_stats = nullptr;
+    QScrollArea *m_statsScroll = nullptr;
     QPushButton *m_detailsBtn = nullptr;
     QString m_statsFilter;
     QVector<QPair<QString, int>> m_statsData;
