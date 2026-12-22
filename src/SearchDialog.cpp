@@ -13,6 +13,7 @@
 #include <QHBoxLayout>
 #include <QSplitter>
 #include <QScrollArea>
+#include <QSizePolicy>
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QApplication>
@@ -105,13 +106,13 @@ public:
     void setBars(const QVector<Bar> &bars) {
         m_bars = bars;
         const int n = m_bars.size();
-        const int barW = 30;
-        const int gap = 6;
+        const int barW = 42;
+        const int gap = 8;
         const int margin = 6;
         m_minWidth = margin * 2 + n * (barW + gap);
-        setMinimumWidth(m_minWidth);
+        setFixedWidth(qMax(m_minWidth, 100));
         setMinimumHeight(180);
-        resize(qMax(m_minWidth, 100), 200);
+        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
         updateGeometry();
         update();
     }
@@ -136,8 +137,8 @@ protected:
         const int countH = 14;
         const int plotH = height() - margin * 2 - labelH - countH;
         const int n = m_bars.size();
-        const int barW = 30;
-        const int gap = 6;
+        const int barW = 42;
+        const int gap = 8;
         int x = margin;
         for (int i = 0; i < n; ++i) {
             const int h = qMax(2, int((double)m_bars[i].count / maxCount * plotH));
@@ -179,8 +180,8 @@ private:
         const int countH = 14;
         const int plotH = height() - margin * 2 - labelH - countH;
         const int n = m_bars.size();
-        const int barW = 30;
-        const int gap = 6;
+        const int barW = 42;
+        const int gap = 8;
         int x = margin;
         for (int i = 0; i < n; ++i) {
             const int h = qMax(2, int((double)m_bars[i].count / maxCount * plotH));
