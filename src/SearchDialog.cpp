@@ -102,14 +102,17 @@ class StatsBarWidget : public QWidget
 {
 public:
     struct Bar { QString label; int count; };
-    explicit StatsBarWidget(QWidget *parent = nullptr) : QWidget(parent) {}
+    explicit StatsBarWidget(QWidget *parent = nullptr) : QWidget(parent) { setMinimumSize(400, 180); }
     void setBars(const QVector<Bar> &bars) {
         m_bars = bars;
         const int n = m_bars.size();
         const int barW = 42;
         const int gap = 8;
         const int margin = 6;
-        m_minWidth = margin * 2 + n * (barW + gap);
+        if (n == 0)
+            m_minWidth = 400;
+        else
+            m_minWidth = margin * 2 + n * (barW + gap);
         setFixedWidth(qMax(m_minWidth, 100));
         setMinimumHeight(180);
         setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
@@ -124,9 +127,10 @@ protected:
     {
         QPainter p(this);
         p.fillRect(rect(), palette().base());
-        if (m_bars.isEmpty()) {
+                if (m_bars.isEmpty()) {
             p.setPen(palette().text().color());
-            p.drawText(rect(), Qt::AlignCenter, QString::fromUtf8(        "Статистика появится после поиска"));
+            p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
+                       QString::fromUtf8("Статистика появится после поиска"));
             return;
         }
         int maxCount = 1;
