@@ -111,6 +111,7 @@ public:
         m_minWidth = margin * 2 + n * (barW + gap);
         setMinimumWidth(m_minWidth);
         setMinimumHeight(180);
+        resize(qMax(m_minWidth, 100), 200);
         updateGeometry();
         update();
     }
