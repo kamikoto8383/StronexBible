@@ -102,7 +102,7 @@ class StatsBarWidget : public QWidget
 {
 public:
     struct Bar { QString label; int count; };
-    explicit StatsBarWidget(QWidget *parent = nullptr) : QWidget(parent) { setMinimumSize(400, 180); }
+    explicit StatsBarWidget(QWidget *parent = nullptr) : QWidget(parent) { setMinimumSize(400, 180); setAutoFillBackground(true); }
     void setBars(const QVector<Bar> &bars) {
         m_bars = bars;
         const int n = m_bars.size();
@@ -113,9 +113,9 @@ public:
             m_minWidth = 400;
         else
             m_minWidth = margin * 2 + n * (barW + gap);
-        setFixedWidth(qMax(m_minWidth, 100));
+        setMinimumWidth(qMax(m_minWidth, 100));
         setMinimumHeight(180);
-        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         updateGeometry();
         update();
     }
@@ -141,12 +141,14 @@ protected:
         const int n = m_bars.size();
         const int barW = 42;
         const int gap = 8;
-        int x = margin;
+        const int totalW = margin * 2 + n * barW + (n > 0 ? (n - 1) * gap : 0);
+        const int offset = qMax(0, (rect().width() - totalW) / 2);
+        int x = margin + offset;
         for (int i = 0; i < n; ++i) {
             const int h = qMax(2, int((double)m_bars[i].count / maxCount * plotH));
             const int y = margin + countH + (plotH - h);
             QRect barRect(x, y, barW, h);
-            QColor c = QColor(0x4a, 0x7f, 0xb5);
+            QColor c = QColor(0xe6, 0x7e, 0x22);
             p.fillRect(barRect, c);
             p.setPen(palette().text().color());
             p.drawText(QRect(x, margin, barW, countH), Qt::AlignCenter,
@@ -184,7 +186,9 @@ private:
         const int n = m_bars.size();
         const int barW = 42;
         const int gap = 8;
-        int x = margin;
+        const int totalW = margin * 2 + n * barW + (n > 0 ? (n - 1) * gap : 0);
+        const int offset = qMax(0, (rect().width() - totalW) / 2);
+        int x = margin + offset;
         for (int i = 0; i < n; ++i) {
             const int h = qMax(2, int((double)m_bars[i].count / maxCount * plotH));
             const int y = margin + countH + (plotH - h);
@@ -313,9 +317,11 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
     layout->addLayout(statsRow);
 
     m_statsScroll = new QScrollArea(this);
-    m_statsScroll->setWidgetResizable(false);
-    m_statsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    m_statsScroll->setWidgetResizable(true);
+    m_statsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_statsScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_statsScroll->viewport()->setAutoFillBackground(true);
+    m_statsScroll->setStyleSheet(QStringLiteral("QScrollArea { background: %1; border: none; }").arg(th.base().name()));
     m_stats = new StatsBarWidget();
     m_statsScroll->setWidget(m_stats);
     m_statsScroll->setMinimumHeight(200);
