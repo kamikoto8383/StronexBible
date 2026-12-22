@@ -196,8 +196,8 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
     setWindowFlags(Qt::Window | Qt::WindowMinimizeButtonHint
                    | Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint);
     setModal(false);
-    setMinimumSize(760, 440);
-    resize(1040, 660);
+    setMinimumSize(920, 560);
+    resize(1320, 820);
 
     // Палитра и стиль по текущей теме приложения
     {
@@ -297,8 +297,8 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
     layout->addLayout(statsRow);
 
     m_stats = new StatsBarWidget(this);
-    m_stats->setMinimumHeight(130);
-    m_stats->setMaximumHeight(150);
+    m_stats->setMinimumHeight(180);
+    m_stats->setMaximumHeight(260);
     layout->addWidget(m_stats);
 
     // Список найденных мест и соседняя панель просмотра.
