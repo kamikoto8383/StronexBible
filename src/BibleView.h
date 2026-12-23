@@ -29,6 +29,8 @@ public:
     int currentBook() const { return m_currentBook; }
     int currentChapter() const { return m_currentChapter; }
     int currentVerse() const { return m_currentVerse; }
+    /** Номер стиха в видимой области текста (по якорям главы). */
+    int readingVerse() const;
 
     void setFontSize(int points);
     int fontSize() const { return m_fontSize; }

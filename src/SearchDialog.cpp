@@ -36,6 +36,8 @@
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QFontMetrics>
+#include <QResizeEvent>
 #include <QMessageBox>
 #include <QRegularExpression>
 
@@ -117,13 +119,10 @@ public:
     void setBars(const QVector<Bar> &bars) {
         m_bars = bars;
         const int n = m_bars.size();
-        const int barW = 42;
-        const int gap = 8;
-        const int margin = 6;
         if (n == 0)
             m_minWidth = 400;
         else
-            m_minWidth = margin * 2 + n * (barW + gap);
+            m_minWidth = kMargin * 2 + n * kMinBarW + (n - 1) * kGap;
         setMinimumWidth(qMax(m_minWidth, 100));
         setMinimumHeight(180);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -134,79 +133,76 @@ public:
     const QVector<Bar> &bars() const { return m_bars; }
     void setOnClick(std::function<void(int)> fn) { m_onClick = std::move(fn); }
 protected:
+    void resizeEvent(QResizeEvent *) override { update(); }
     void paintEvent(QPaintEvent *) override
     {
         QPainter p(this);
         p.fillRect(rect(), palette().base());
-                if (m_bars.isEmpty()) {
-            p.fillRect(rect(), palette().base());
+        if (m_bars.isEmpty())
             return;
-        }
         int maxCount = 1;
         for (const auto &b : m_bars)
             maxCount = qMax(maxCount, b.count);
-        const int margin = 6;
-        const int labelH = 16;
-        const int countH = 14;
-        const int plotH = height() - margin * 2 - labelH - countH;
-        const int n = m_bars.size();
-        const int barW = 42;
-        const int gap = 8;
-        const int totalW = margin * 2 + n * barW + (n > 0 ? (n - 1) * gap : 0);
-        const int offset = qMax(0, (rect().width() - totalW) / 2);
-        int x = margin + offset;
-        for (int i = 0; i < n; ++i) {
+        const Metrics m = metrics();
+        const int plotH = qMax(2, height() - kMargin * 2 - kLabelH - kCountH);
+        const QFontMetrics fm(font());
+        p.setPen(palette().text().color());
+        for (int i = 0; i < m_bars.size(); ++i) {
+            const double xd = m.x0 + i * (m.barW + kGap);
+            const int x = qRound(xd);
+            const int bw = qMax(1, qRound(xd + m.barW) - x);
             const int h = qMax(2, int((double)m_bars[i].count / maxCount * plotH));
-            const int y = margin + countH + (plotH - h);
-            QRect barRect(x, y, barW, h);
-            QColor c = QColor(0xe6, 0x7e, 0x22);
-            p.fillRect(barRect, c);
-            p.setPen(palette().text().color());
-            p.drawText(QRect(x, margin, barW, countH), Qt::AlignCenter,
-                       QString::number(m_bars[i].count));
-            // подпись книги (сокращённо)
-            QString lbl = m_bars[i].label;
-            if (lbl.length() > 6)
-                lbl = lbl.left(5) + QStringLiteral(".");
-            p.drawText(QRect(x, height() - labelH - margin, barW, labelH),
+            const int y = kMargin + kCountH + (plotH - h);
+            p.fillRect(QRect(x, y, bw, h), QColor(0xe6, 0x7e, 0x22));
+            const QString num = fm.elidedText(QString::number(m_bars[i].count),
+                                              Qt::ElideRight, bw);
+            p.drawText(QRect(x, kMargin, bw, kCountH), Qt::AlignCenter, num);
+            // подпись книги; при узком столбике текст аккуратно сокращается
+            const QString lbl = fm.elidedText(m_bars[i].label, Qt::ElideRight, bw);
+            p.drawText(QRect(x, height() - kLabelH - kMargin, bw, kLabelH),
                        Qt::AlignCenter, lbl);
-            x += barW + gap;
         }
     }
     void mousePressEvent(QMouseEvent *e) override
     {
         if (m_onClick) {
-            int idx = barAt(e->pos());
+            const int idx = barAt(e->pos());
             if (idx >= 0)
                 m_onClick(idx);
         }
         QWidget::mousePressEvent(e);
     }
 private:
+    static constexpr int kMargin = 8;
+    static constexpr int kGap = 8;
+    static constexpr int kMinBarW = 18;
+    static constexpr int kLabelH = 20;
+    static constexpr int kCountH = 20;
+
+    struct Metrics { double x0; double barW; };
+    // Столбики делят всю ширину окна поровну: пустых полей по краям нет.
+    Metrics metrics() const
+    {
+        const int n = m_bars.size();
+        if (n <= 0)
+            return { double(kMargin), 0.0 };
+        const double avail = qMax(1, width() - kMargin * 2);
+        const double gaps = (n - 1) * kGap;
+        const double barW = qMax(double(kMinBarW), (avail - gaps) / n);
+        const double totalW = n * barW + gaps;
+        const double x0 = kMargin + qMax(0.0, (avail - totalW) / 2.0);
+        return { x0, barW };
+    }
     int barAt(const QPoint &p) const
     {
         if (m_bars.isEmpty())
             return -1;
-        int maxCount = 1;
-        for (const auto &b : m_bars)
-            maxCount = qMax(maxCount, b.count);
-        const int margin = 6;
-        const int labelH = 16;
-        const int countH = 14;
-        const int plotH = height() - margin * 2 - labelH - countH;
-        const int n = m_bars.size();
-        const int barW = 42;
-        const int gap = 8;
-        const int totalW = margin * 2 + n * barW + (n > 0 ? (n - 1) * gap : 0);
-        const int offset = qMax(0, (rect().width() - totalW) / 2);
-        int x = margin + offset;
-        for (int i = 0; i < n; ++i) {
-            const int h = qMax(2, int((double)m_bars[i].count / maxCount * plotH));
-            const int y = margin + countH + (plotH - h);
-            QRect barRect(x, y, barW, h);
-            if (barRect.contains(p))
+        const Metrics m = metrics();
+        for (int i = 0; i < m_bars.size(); ++i) {
+            const double xd = m.x0 + i * (m.barW + kGap);
+            const double xNext = xd + m.barW + kGap;
+            if (p.x() >= qRound(xd - kGap / 2.0) && p.x() < qRound(xNext - kGap / 2.0))
                 return i;
-            x += barW + gap;
         }
         return -1;
     }
@@ -355,7 +351,10 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
                "QListWidget::item { padding: 9px 10px; }"
                "QTextBrowser { background-color: %1; color: %2;"
                "  border: 1px solid %3; border-radius: 6px; padding: 8px;"
-               "  font-size: 16px; }")
+               "  font-size: 16px; }"
+               "QSplitter::handle { background-color: transparent; width: 6px;"
+               "  margin: 0; border: none; }"
+               "QSplitter::handle:hover { background-color: transparent; }")
                .arg(th.base().name(), th.text().name(), th.border().name());
     setStyleSheet(css);
 

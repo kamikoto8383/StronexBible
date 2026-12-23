@@ -31,6 +31,7 @@
 #include <QMenu>
 #include <QKeySequence>
 #include <QTextBrowser>
+#include <QScrollBar>
 #include <QActionGroup>
 #include <QPainter>
 
@@ -500,8 +501,8 @@ void MainWindow::setupUi()
     m_outerSplitter->setStretchFactor(0, 1);
     m_outerSplitter->setStretchFactor(1, 0);
     // Разделители тонкие и неподвижные: ширину панелей менять нельзя
-    m_splitter->setHandleWidth(2);
-    m_outerSplitter->setHandleWidth(2);
+    m_splitter->setHandleWidth(1);
+    m_outerSplitter->setHandleWidth(1);
     for (int i = 1; i < m_splitter->count(); ++i) {
         if (QSplitterHandle *h = m_splitter->handle(i)) {
             h->setEnabled(false);
@@ -1172,7 +1173,6 @@ void MainWindow::openModuleManagerFor(BibleView *view, bool managementMode)
         // Позиция ТОЛЬКО из другого окна с Библией (не из целевого).
         int refBook = 0;
         int refChapter = 1;
-        int refVerse = 1;
         Module *refMod = nullptr;
 
         // 1) активное другое окно  2) первое другое с Библией
@@ -1184,7 +1184,6 @@ void MainWindow::openModuleManagerFor(BibleView *view, bool managementMode)
                 continue;
             refBook = other->currentBook();
             refChapter = qMax(1, other->currentChapter());
-            refVerse = qMax(1, other->currentVerse());
             refMod = om;
             break;
         }
@@ -1197,7 +1196,6 @@ void MainWindow::openModuleManagerFor(BibleView *view, bool managementMode)
                     continue;
                 refBook = other->currentBook();
                 refChapter = qMax(1, other->currentChapter());
-                refVerse = qMax(1, other->currentVerse());
                 refMod = om;
                 break;
             }
@@ -1207,7 +1205,6 @@ void MainWindow::openModuleManagerFor(BibleView *view, bool managementMode)
             && view->module()->isBibleText() && view->currentBook() > 0) {
             refBook = view->currentBook();
             refChapter = qMax(1, view->currentChapter());
-            refVerse = qMax(1, view->currentVerse());
             refMod = view->module();
         }
 
@@ -1224,9 +1221,8 @@ void MainWindow::openModuleManagerFor(BibleView *view, bool managementMode)
         if (module->isBibleText()) {
             int targetBook = 0;
             int targetChapter = 1;
-            int targetVerse = 1;
 
-            // Пытаемся попасть в ту же книгу, что в соседнем окне
+            // Пытаемся попасть в ту же книгу и главу, что в соседнем окне
             if (refBook > 0 && refMod) {
                 int dstBook = module->findBookIdMatching(refMod, refBook);
                 if (dstBook < 1)
@@ -1241,7 +1237,6 @@ void MainWindow::openModuleManagerFor(BibleView *view, bool managementMode)
                 if (has) {
                     targetBook = dstBook;
                     targetChapter = refChapter;
-                    targetVerse = refVerse;
                 }
             }
 
@@ -1252,27 +1247,20 @@ void MainWindow::openModuleManagerFor(BibleView *view, bool managementMode)
                     if (b.id > 0) {
                         targetBook = b.id;
                         targetChapter = 1;
-                        targetVerse = 1;
                         break;
                     }
                 }
             }
 
-            if (targetBook > 0)
-                view->goTo(targetBook, targetChapter, targetVerse);
-
-            // Соседние окна с Библией — на ту же книгу/главу/стих
-            for (BibleView *other : m_views) {
-                if (!other || other == view || !other->isVisible())
-                    continue;
-                Module *om = other->module();
-                if (!om || !om->isValid() || !om->isBibleText())
-                    continue;
-                const int otherBook = om->findBookIdMatching(module, targetBook);
-                if (otherBook < 1)
-                    continue;
-                other->goTo(otherBook, targetChapter, targetVerse);
+            // Открываем с начала главы (заголовок и первые стихи видны)
+            if (targetBook > 0) {
+                view->goTo(targetBook, targetChapter, 1);
+                if (QTextBrowser *tv = view->findChild<QTextBrowser *>()) {
+                    if (QScrollBar *sb = tv->verticalScrollBar())
+                        sb->setValue(0);
+                }
             }
+            // Соседние окна не трогаем: они остаются на своём месте чтения.
         }
 
         m_syncingViews = wasSyncing;

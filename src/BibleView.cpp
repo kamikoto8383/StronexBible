@@ -2537,56 +2537,44 @@ static QIcon makeMenuCommentIcon()
     return QIcon(pm);
 }
 
-static QIcon makeOpenBookIcon(int px = 22)
+/** Иконка «Моя библиотека»: полка с корешками книг (один наклонён). */
+static QIcon makeLibraryIcon(int px = 30)
 {
     const int d = qMax(16, px);
-    QPixmap pm(d, d);
+    const qreal scale = 2.0; // запас для чёткости на HiDPI
+    QPixmap pm(qRound(d * scale), qRound(d * scale));
+    pm.setDevicePixelRatio(scale);
     pm.fill(Qt::transparent);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing, true);
 
-    const QColor ink(0xf5, 0xec, 0xd0);
-    QPen pen(ink, qMax(1.8, d * 0.09));
-    pen.setJoinStyle(Qt::RoundJoin);
+    const QColor ink = Theme::instance().isDark() ? QColor(0xf5, 0xec, 0xd0)
+                                                   : QColor(0x3a, 0x2a, 0x18);
+    const qreal r = d * 0.02;
+    const qreal baseY = 0.83 * d;
+
+    // Корешки (заполненные)
+    p.setPen(Qt::NoPen);
+    p.setBrush(ink);
+    auto book = [&](qreal bx, qreal bw, qreal top) {
+        p.drawRoundedRect(QRectF(bx * d, top * d, bw * d, baseY - top * d), r, r);
+    };
+    book(0.12, 0.14, 0.40);
+    book(0.29, 0.14, 0.24);
+    book(0.46, 0.14, 0.34);
+    // Наклонённый корешок
+    p.save();
+    p.translate(0.75 * d, baseY);
+    p.rotate(9.0);
+    p.drawRoundedRect(QRectF(-0.07 * d, -(baseY - 0.30 * d), 0.14 * d, baseY - 0.30 * d), r, r);
+    p.restore();
+
+    // Полка
+    QPen pen(ink, qMax(1.8, d * 0.07));
     pen.setCapStyle(Qt::RoundCap);
     p.setPen(pen);
-    p.setBrush(Qt::NoBrush);
-
-    const qreal m = d * 0.12;
-    const qreal top = m;
-    const qreal bot = d - m;
-    const qreal midX = d * 0.50;
-    const qreal spineY = d * 0.42;
-
-    QPainterPath left;
-    left.moveTo(midX, spineY);
-    left.lineTo(m, top);
-    left.lineTo(m, bot);
-    left.lineTo(midX, bot - d * 0.06);
-    left.closeSubpath();
-    p.drawPath(left);
-
-    QPainterPath right;
-    right.moveTo(midX, spineY);
-    right.lineTo(d - m, top);
-    right.lineTo(d - m, bot);
-    right.lineTo(midX, bot - d * 0.06);
-    right.closeSubpath();
-    p.drawPath(right);
-
-    p.drawLine(QPointF(midX, spineY), QPointF(midX, bot - d * 0.06));
-
-    pen.setWidthF(qMax(1.2, d * 0.055));
-    p.setPen(pen);
-    const qreal ly1 = top + (bot - top) * 0.38;
-    const qreal ly2 = top + (bot - top) * 0.55;
-    const qreal ly3 = top + (bot - top) * 0.72;
-    p.drawLine(QPointF(m + d * 0.10, ly1), QPointF(midX - d * 0.08, ly1));
-    p.drawLine(QPointF(m + d * 0.10, ly2), QPointF(midX - d * 0.08, ly2));
-    p.drawLine(QPointF(m + d * 0.10, ly3), QPointF(midX - d * 0.12, ly3));
-    p.drawLine(QPointF(midX + d * 0.08, ly1), QPointF(d - m - d * 0.10, ly1));
-    p.drawLine(QPointF(midX + d * 0.08, ly2), QPointF(d - m - d * 0.10, ly2));
-    p.drawLine(QPointF(midX + d * 0.08, ly3), QPointF(d - m - d * 0.12, ly3));
+    p.drawLine(QPointF(0.10 * d, 0.885 * d), QPointF(0.90 * d, 0.885 * d));
+    p.end();
 
     return QIcon(pm);
 }
@@ -2979,7 +2967,7 @@ BibleView::BibleView(QWidget *parent)
     setFocusPolicy(Qt::StrongFocus);
 
     auto *mainLayout = new QVBoxLayout(this);
-    mainLayout->setContentsMargins(6, 6, 6, 6);
+    mainLayout->setContentsMargins(0, 6, 0, 6);
     mainLayout->setSpacing(4);
 
     auto *topBar = new QWidget(this);
@@ -3026,8 +3014,8 @@ BibleView::BibleView(QWidget *parent)
     searchLayout->setSpacing(4);
 
     m_loadBtn = new QPushButton(this);
-    m_loadBtn->setIcon(makeOpenBookIcon(26));
-    m_loadBtn->setIconSize(QSize(26, 26));
+    m_loadBtn->setIcon(makeLibraryIcon(30));
+    m_loadBtn->setIconSize(QSize(30, 30));
     m_loadBtn->setFixedSize(40, 32);
     m_loadBtn->setMaximumWidth(40);
     m_loadBtn->setToolTip(QString::fromUtf8("Моя библиотека"));
@@ -4874,6 +4862,46 @@ void BibleView::scrollVerseToTop(int verse)
         return;
     const QRect r = m_textView->cursorRect(c);
     sb->setValue(qBound(sb->minimum(), sb->value() + r.top() - 6, sb->maximum()));
+}
+
+int BibleView::readingVerse() const
+{
+    if (!m_textView || !m_textView->document())
+        return m_currentVerse;
+    QTextDocument *doc = m_textView->document();
+    const int yTop = m_textView->viewport()->rect().top();
+    bool found = false;
+    int bestVerse = 0;
+    int bestDist = 0;
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (!frag.isValid())
+                continue;
+            const QTextCharFormat fmt = frag.charFormat();
+            if (!fmt.isAnchor())
+                continue;
+            for (QString n : fmt.anchorNames()) {
+                if (n.startsWith(QLatin1Char('#')))
+                    n = n.mid(1);
+                if (!n.startsWith(QLatin1Char('v')))
+                    continue;
+                bool ok = false;
+                const int v = n.mid(1).toInt(&ok);
+                if (!ok || v <= 0)
+                    continue;
+                QTextCursor c(doc);
+                c.setPosition(frag.position());
+                const int dist = qAbs(m_textView->cursorRect(c).top() - yTop);
+                if (!found || dist < bestDist) {
+                    found = true;
+                    bestDist = dist;
+                    bestVerse = v;
+                }
+            }
+        }
+    }
+    return (found && bestVerse > 0) ? bestVerse : m_currentVerse;
 }
 
 void BibleView::onBookChanged(int index)
