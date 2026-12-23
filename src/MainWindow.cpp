@@ -34,6 +34,9 @@
 #include <QScrollBar>
 #include <QActionGroup>
 #include <QPainter>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QFileInfo>
 
 class FlatSplitterHandle : public QSplitterHandle {
 public:
@@ -375,40 +378,97 @@ void MainWindow::setupUi()
             v->setFontFamily(QStringLiteral("Noto Serif Hebrew"));
     });
 
-    // Меню «Закладки» (перед «Справка»)
+    // Меню «Закладки» (перед «Справка»). Закладки-заметки хранятся в отдельном
+    // файле bookmarks.json и видны для всех модулей, даже если модуль переименован.
     auto *menuBookmarks = menuBar()->addMenu(QString::fromUtf8("Закладки"));
     connect(menuBookmarks, &QMenu::aboutToShow, this, [this, menuBookmarks, activeView]() {
         menuBookmarks->clear();
         BibleView *v = activeView();
-        if (!v || !v->module()) {
-            QAction *a = menuBookmarks->addAction(QString::fromUtf8("Модуль не выбран"));
-            a->setEnabled(false);
-            return;
-        }
-        const QStringList entries = v->bookmarkEntries();
-        if (entries.isEmpty()) {
+        const QVector<BookmarkRecord> all = BibleView::loadAllBookmarks();
+        if (all.isEmpty()) {
             QAction *a = menuBookmarks->addAction(QString::fromUtf8("Закладок нет"));
             a->setEnabled(false);
         } else {
-            for (int i = 0; i < entries.size(); ++i) {
-                const QStringList p = entries.at(i).split(QLatin1Char('|'));
-                if (p.size() < 3)
-                    continue;
-                QString label = p.at(2);
-                if (p.size() >= 5 && !p.at(4).isEmpty())
-                    label += QStringLiteral("  ·  %1").arg(p.at(4));
-                label.replace(QLatin1Char('&'), QStringLiteral("&&"));
-                QAction *a = menuBookmarks->addAction(label);
-                connect(a, &QAction::triggered, v, [v, i]() { v->activateBookmark(i); });
+            for (int i = 0; i < all.size(); ++i) {
+                const BookmarkRecord rec = all.at(i);
+                const QString rawTitle = rec.title.trimmed().isEmpty() ? rec.label : rec.title.trimmed();
+                QString shown = rawTitle.isEmpty() ? QString::fromUtf8("Закладка") : rawTitle;
+                QString tip = rec.moduleName;
+                if (!rec.time.isEmpty())
+                    tip += (tip.isEmpty() ? QString() : QStringLiteral("  ·  ")) + rec.time;
+                shown.replace(QLatin1Char('&'), QStringLiteral("&&"));
+                QMenu *sub = menuBookmarks->addMenu(shown);
+                if (!tip.isEmpty())
+                    sub->setToolTip(tip);
+
+                QAction *open = sub->addAction(QString::fromUtf8("Открыть"));
+                connect(open, &QAction::triggered, v, [this, v, rec]() {
+                    if (!v)
+                        return;
+                    Module *target = nullptr;
+                    for (Module *m : m_moduleManager.modules()) {
+                        if (!rec.moduleDir.isEmpty()
+                            && QFileInfo(m->path()).fileName() == rec.moduleDir) {
+                            target = m;
+                            break;
+                        }
+                    }
+                    if (!target && !rec.moduleName.isEmpty())
+                        target = m_moduleManager.moduleByName(rec.moduleName);
+                    if (!target)
+                        target = v->module();
+                    if (!target) {
+                        QMessageBox::information(this, QString::fromUtf8("Закладка"),
+                            QString::fromUtf8("Модуль «%1» не установлен.").arg(rec.moduleName));
+                        return;
+                    }
+                    if (v->module() != target) {
+                        const bool was = m_syncingViews;
+                        m_syncingViews = true;
+                        v->setModule(target);
+                        m_syncingViews = was;
+                    }
+                    v->jumpToBookmark(rec);
+                });
+
+                QAction *rename = sub->addAction(QString::fromUtf8("Переименовать…"));
+                connect(rename, &QAction::triggered, this, [this, i, rawTitle]() {
+                    bool ok = false;
+                    const QString text = QInputDialog::getText(this,
+                        QString::fromUtf8("Переименовать заметку"),
+                        QString::fromUtf8("Название:"), QLineEdit::Normal, rawTitle, &ok);
+                    if (!ok)
+                        return;
+                    QVector<BookmarkRecord> fresh = BibleView::loadAllBookmarks();
+                    if (i < 0 || i >= fresh.size())
+                        return;
+                    fresh[i].title = text.trimmed();
+                    BibleView::saveAllBookmarks(fresh);
+                });
+
+                QAction *del = sub->addAction(QString::fromUtf8("Удалить"));
+                connect(del, &QAction::triggered, this, [this, i, rawTitle]() {
+                    if (QMessageBox::question(this, QString::fromUtf8("Удалить закладку"),
+                            QString::fromUtf8("Удалить закладку «%1»?").arg(rawTitle),
+                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+                        return;
+                    QVector<BookmarkRecord> fresh = BibleView::loadAllBookmarks();
+                    if (i < 0 || i >= fresh.size())
+                        return;
+                    fresh.removeAt(i);
+                    BibleView::saveAllBookmarks(fresh);
+                });
             }
         }
         menuBookmarks->addSeparator();
         QAction *clear = menuBookmarks->addAction(QString::fromUtf8("Очистить закладки этого модуля"));
-        clear->setEnabled(!entries.isEmpty());
+        clear->setEnabled(v && v->module() && !v->bookmarkEntries().isEmpty());
         connect(clear, &QAction::triggered, v, [this, v]() {
+            if (!v || !v->module())
+                return;
             if (QMessageBox::question(this, QString::fromUtf8("Очистить закладки"),
                     QString::fromUtf8("Удалить все закладки для модуля «%1»?")
-                        .arg(v->module() ? v->module()->name() : QString()),
+                        .arg(v->module()->name()),
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
                 v->clearBookmarksForCurrentModule();
         });
@@ -874,7 +934,7 @@ void MainWindow::openSearchDialog(BibleView *view)
                         targetView->goToVerseAtTop(t.book, t.chapter, t.verse);
                     else {
                         targetView->goTo(t.book, t.chapter, t.verse);
-                        targetView->highlightSearchHit(t.query, t.verse, t.wholeWord);
+                        targetView->highlightSearchHit(t.query, t.verse, t.wholeWord, t.allForms);
                     }
                     raise();
                     activateWindow();

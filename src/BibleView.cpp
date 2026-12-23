@@ -92,6 +92,10 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QDir>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
+
 
 static QSettings &appSettings()
 {
@@ -209,31 +213,36 @@ protected:
         if (popup->width() < contentW)
             popup->resize(contentW, popup->height());
 
-        // Если попап ушёл за низ экрана — поднять
-        const QRect screen = popup->screen() ? popup->screen()->availableGeometry()
-                                             : QRect();
-        if (screen.isValid()) {
-            QRect g = popup->geometry();
-            if (g.bottom() > screen.bottom()) {
-                g.moveBottom(screen.bottom() - 4);
-                popup->setGeometry(g);
+        // Всегда открываем список вниз, под полем, и начинаем с первого пункта
+        // (книги — с Ветхого Завета, главы — с 1-й), даже если выбрана середина.
+        if (QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen()) {
+            const QRect avail = scr->availableGeometry();
+            const QPoint below = mapToGlobal(QPoint(0, height() + 2));
+            int w = qMax(contentW, popup->width());
+            int h = popup->height();
+            int x = below.x();
+            if (x + w > avail.right() - 4)
+                x = avail.right() - 4 - w;
+            if (x < avail.left() + 4)
+                x = avail.left() + 4;
+            const int roomBelow = avail.bottom() - below.y() - 4;
+            if (roomBelow >= 80) {
+                h = qMin(h, roomBelow);
+                popup->setGeometry(x, below.y(), w, h);
+            } else {
+                // Снизу места нет — всё равно вниз, прижимаем к экрану
+                h = qMin(h, qMax(80, avail.height() - 20));
+                popup->setGeometry(x, avail.top() + 4, w, h);
             }
-            if (g.top() < screen.top()) {
-                g.moveTop(screen.top() + 4);
-                popup->setGeometry(g);
-            }
-            g = popup->geometry();
-            if (g.height() > screen.height() - 20) {
-                g.setHeight(screen.height() - 20);
-                g.moveTop(screen.top() + 10);
-                popup->setGeometry(g);
-            }
-            // не вылезать за правый край
-            g = popup->geometry();
-            if (g.right() > screen.right()) {
-                g.moveRight(screen.right() - 4);
-                popup->setGeometry(g);
-            }
+        }
+
+        if (v) {
+            v->scrollToTop();
+            QPointer<QAbstractItemView> vp(v);
+            QTimer::singleShot(0, this, [vp]() {
+                if (vp)
+                    vp->scrollToTop();
+            });
         }
     }
 };
@@ -2868,7 +2877,7 @@ protected:
         p.drawRoundedRect(r, 6.0, 6.0);
 
         const QRectF ir(width() / 2.0 - 11.0, height() / 2.0 - 11.0, 22.0, 22.0);
-        drawIcon(p, ir, ink);
+        drawIcon(p, ir, ink, bg);
     }
 
     void enterEvent(QEnterEvent *event) override
@@ -2886,7 +2895,7 @@ protected:
     }
 
 private:
-    void drawIcon(QPainter &p, const QRectF &r, const QColor &ink)
+    void drawIcon(QPainter &p, const QRectF &r, const QColor &ink, const QColor &bg)
     {
         p.save();
         p.setRenderHint(QPainter::Antialiasing, true);
@@ -2901,44 +2910,44 @@ private:
             p.drawLine(QPointF(circle.right() - 2.2, circle.bottom() - 2.2),
                        QPointF(r.right() - 1.0, r.bottom() - 1.0));
         } else if (m_kind == Binocular) {
-            const qreal cx = r.center().x();
-            const qreal cy = r.center().y() + 1.0;
-            QPen pen(ink, 1.9);
-            pen.setCapStyle(Qt::RoundCap);
-            pen.setJoinStyle(Qt::RoundJoin);
-            // Два объектива (крупные круги)
-            p.setPen(pen);
-            p.setBrush(Qt::NoBrush);
-            const QRectF leftLens(cx - 8.7, cy - 1.5, 8.2, 8.2);
-            const QRectF rightLens(cx + 0.5, cy - 1.5, 8.2, 8.2);
-            p.drawEllipse(leftLens);
-            p.drawEllipse(rightLens);
-            // Блики на линзах — маленькая дуга в верхней левой части
-            QPen glare(ink, 1.3);
+            // Залитый силуэт бинокля: два ствола с большими объективами,
+            // окуляры сверху, перемычка и винт фокусировки по центру.
+            const qreal s = r.width() / 22.0;
+            p.translate(r.left(), r.top());
+            p.scale(s, s);
+
+            QPainterPath body;
+            body.addRoundedRect(QRectF(3.2, 1.3, 5.6, 6.2), 2.0, 2.0);
+            body.addRoundedRect(QRectF(13.2, 1.3, 5.6, 6.2), 2.0, 2.0);
+            body.addRoundedRect(QRectF(1.0, 7.0, 10.0, 13.4), 4.8, 4.8);
+            body.addRoundedRect(QRectF(11.0, 7.0, 10.0, 13.4), 4.8, 4.8);
+            body.addRoundedRect(QRectF(8.4, 4.4, 5.2, 5.4), 1.6, 1.6);
+            body.addRoundedRect(QRectF(9.4, 2.2, 3.2, 4.0), 1.4, 1.4);
+            body = body.simplified();
+
+            p.setPen(Qt::NoPen);
+            p.setBrush(ink);
+            p.drawPath(body);
+
+            // Стёкла объективов — цветом фона, чтобы читались как линзы
+            p.setBrush(bg);
+            p.drawEllipse(QPointF(6.0, 14.2), 3.5, 3.5);
+            p.drawEllipse(QPointF(16.0, 14.2), 3.5, 3.5);
+
+            // Блик на каждом объективе
+            QPen glare(ink, 1.25);
             glare.setCapStyle(Qt::RoundCap);
             p.setPen(glare);
-            p.drawArc(QRectF(leftLens.left() + 1.7, leftLens.top() + 1.7, 4.4, 4.4),
-                      95 * 16, 70 * 16);
-            p.drawArc(QRectF(rightLens.left() + 1.7, rightLens.top() + 1.7, 4.4, 4.4),
-                      95 * 16, 70 * 16);
-            // Трубы от окуляров к объективам
-            p.setPen(pen);
-            p.drawLine(QPointF(cx - 6.4, cy - 1.2), QPointF(cx - 6.0, cy - 5.3));
-            p.drawLine(QPointF(cx + 6.4, cy - 1.2), QPointF(cx + 6.0, cy - 5.3));
-            // Окуляры (заполненные кружки)
-            p.setBrush(ink);
-            p.setPen(Qt::NoPen);
-            p.drawEllipse(QPointF(cx - 6.0, cy - 6.3), 1.9, 1.9);
-            p.drawEllipse(QPointF(cx + 6.0, cy - 6.3), 1.9, 1.9);
-            // Перемычка между объективами
-            p.setPen(pen);
             p.setBrush(Qt::NoBrush);
-            p.drawLine(QPointF(cx - 0.9, cy + 2.2), QPointF(cx + 0.9, cy + 2.2));
-            // Центральный винт фокусировки
-            QPen screw(ink, 1.5);
-            screw.setCapStyle(Qt::RoundCap);
-            p.setPen(screw);
-            p.drawLine(QPointF(cx, cy - 4.6), QPointF(cx, cy - 1.8));
+            p.drawArc(QRectF(3.6, 11.8, 4.8, 4.8), 95 * 16, 75 * 16);
+            p.drawArc(QRectF(13.6, 11.8, 4.8, 4.8), 95 * 16, 75 * 16);
+
+            // насечки винта фокусировки
+            QPen cut(bg, 1.1);
+            cut.setCapStyle(Qt::RoundCap);
+            p.setPen(cut);
+            p.drawLine(QPointF(10.05, 4.0), QPointF(11.95, 4.0));
+            p.drawLine(QPointF(10.05, 5.6), QPointF(11.95, 5.6));
         } else {
             QFont f(QStringLiteral("DejaVu Sans"));
             f.setBold(true);
@@ -3692,30 +3701,129 @@ QString BibleView::bookmarkKey() const
     return m_module->name();
 }
 
+static QString bookmarksFilePath()
+{
+    const QString dir = QDir::homePath() + QStringLiteral("/.config/bibleapp");
+    QDir().mkpath(dir);
+    return dir + QStringLiteral("/bookmarks.json");
+}
+
+QVector<BookmarkRecord> BibleView::loadAllBookmarks()
+{
+    QVector<BookmarkRecord> result;
+    QFile f(bookmarksFilePath());
+    if (f.exists() && f.open(QIODevice::ReadOnly)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+        f.close();
+        if (doc.isArray()) {
+            const QJsonArray arr = doc.array();
+            for (const QJsonValue &v : arr) {
+                const QJsonObject o = v.toObject();
+                BookmarkRecord r;
+                r.moduleName = o.value(QStringLiteral("module")).toString();
+                r.moduleDir = o.value(QStringLiteral("moduleDir")).toString();
+                r.bookName = o.value(QStringLiteral("bookName")).toString();
+                r.canonicalBook = o.value(QStringLiteral("canonicalBook")).toInt(0);
+                r.book = o.value(QStringLiteral("book")).toInt(0);
+                r.chapter = qMax(1, o.value(QStringLiteral("chapter")).toInt(1));
+                r.label = o.value(QStringLiteral("label")).toString();
+                r.title = o.value(QStringLiteral("title")).toString();
+                r.snippet = o.value(QStringLiteral("snippet")).toString();
+                r.time = o.value(QStringLiteral("time")).toString();
+                if (!r.moduleName.isEmpty() || r.book > 0)
+                    result.append(r);
+            }
+            return result;
+        }
+    }
+
+    // Первый запуск новой версии: переносим старые закладки из ui.ini
+    QSettings &s = appSettings();
+    if (!s.value(QStringLiteral("bookmarksMigrated2"), false).toBool()) {
+        s.beginGroup(QStringLiteral("bookmarks"));
+        const QStringList keys = s.childKeys();
+        s.endGroup();
+        for (const QString &modName : keys) {
+            const QStringList list = s.value(QStringLiteral("bookmarks/") + modName).toStringList();
+            for (const QString &entry : list) {
+                const QStringList p = entry.split(QLatin1Char('|'));
+                if (p.size() < 3)
+                    continue;
+                BookmarkRecord r;
+                r.moduleName = modName;
+                r.book = p.at(0).toInt();
+                r.chapter = qMax(1, p.at(1).toInt());
+                r.label = p.at(2);
+                r.snippet = p.size() >= 4 ? p.at(3) : QString();
+                r.time = p.size() >= 5 ? p.at(4) : QString();
+                if (r.book > 0)
+                    result.append(r);
+            }
+        }
+        s.setValue(QStringLiteral("bookmarksMigrated2"), true);
+        s.sync();
+        if (!result.isEmpty())
+            saveAllBookmarks(result);
+    }
+    return result;
+}
+
+void BibleView::saveAllBookmarks(const QVector<BookmarkRecord> &list)
+{
+    QJsonArray arr;
+    for (const BookmarkRecord &r : list) {
+        QJsonObject o;
+        o.insert(QStringLiteral("module"), r.moduleName);
+        o.insert(QStringLiteral("moduleDir"), r.moduleDir);
+        o.insert(QStringLiteral("bookName"), r.bookName);
+        o.insert(QStringLiteral("canonicalBook"), r.canonicalBook);
+        o.insert(QStringLiteral("book"), r.book);
+        o.insert(QStringLiteral("chapter"), r.chapter);
+        o.insert(QStringLiteral("label"), r.label);
+        o.insert(QStringLiteral("title"), r.title);
+        o.insert(QStringLiteral("snippet"), r.snippet);
+        o.insert(QStringLiteral("time"), r.time);
+        arr.append(o);
+    }
+    QFile f(bookmarksFilePath());
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+        f.close();
+    }
+}
+
 void BibleView::addBookmarkWithLabel(const QString &label, const QString &snippet)
 {
     if (!m_module || m_bookCombo->currentIndex() < 0)
         return;
 
-    int book = m_bookCombo->currentData().toInt();
-    int chapter = m_chapterCombo->currentData().toInt();
-    QString safeLabel = label;
-    safeLabel.replace(QLatin1Char('|'), QLatin1Char('/'));
-    QString safeSnippet = snippet.simplified();
-    safeSnippet.replace(QLatin1Char('|'), QLatin1Char('/'));
-    if (safeSnippet.length() > 200)
-        safeSnippet = safeSnippet.left(200);
+    const int book = m_bookCombo->currentData().toInt();
+    const int chapter = m_chapterCombo->currentData().toInt();
+    BookmarkRecord r;
+    r.moduleName = m_module->name();
+    r.moduleDir = QFileInfo(m_module->path()).fileName();
+    r.bookName = m_module->bookNameById(book);
+    r.canonicalBook = m_module->canonicalBookNumber(book);
+    r.book = book;
+    r.chapter = chapter;
+    r.label = label;
+    r.snippet = snippet.simplified();
+    if (r.snippet.length() > 200)
+        r.snippet = r.snippet.left(200);
+    r.time = QDateTime::currentDateTime().toString(QStringLiteral("dd.MM HH:mm"));
 
-    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("dd.MM HH:mm"));
-    QString entry = QString("%1|%2|%3|%4|%5").arg(book).arg(chapter).arg(safeLabel).arg(safeSnippet).arg(stamp);
-
-    QSettings &s = appSettings();
-    QString key = "bookmarks/" + bookmarkKey();
-    QStringList list = s.value(key).toStringList();
-    if (!list.contains(entry)) {
-        list.append(entry);
-        s.setValue(key, list);
-        s.sync();
+    QVector<BookmarkRecord> all = loadAllBookmarks();
+    bool dup = false;
+    for (const BookmarkRecord &b : all) {
+        if (b.moduleName == r.moduleName && b.book == r.book && b.chapter == r.chapter
+            && b.snippet == r.snippet && b.label == r.label) {
+            dup = true;
+            break;
+        }
+    }
+    if (!dup) {
+        all.append(r);
+        saveAllBookmarks(all);
     }
 }
 
@@ -4092,6 +4200,7 @@ void BibleView::clearSearchHighlight(bool reloadChapter)
     const bool hadQuery = !m_lastSearchQuery.isEmpty();
     m_lastSearchQuery.clear();
     m_searchWholeWord = false;
+    m_searchAllForms = false;
     m_lupaActiveVerse = 0;
     const int keepVerse = m_currentVerse;
     int keepScroll = 0;
@@ -4258,8 +4367,71 @@ QStringList BibleView::bookmarkEntries() const
 {
     if (!m_module)
         return {};
-    QSettings &s = appSettings();
-    return s.value("bookmarks/" + bookmarkKey()).toStringList();
+    const QString dirName = QFileInfo(m_module->path()).fileName();
+    QStringList out;
+    const QVector<BookmarkRecord> all = loadAllBookmarks();
+    for (const BookmarkRecord &r : all) {
+        const bool sameModule = (r.moduleName == m_module->name())
+                                || (!r.moduleDir.isEmpty() && r.moduleDir == dirName);
+        if (!sameModule)
+            continue;
+        QString label = r.title.isEmpty() ? r.label : r.title;
+        out.append(QStringLiteral("%1|%2|%3|%4|%5")
+                       .arg(r.book).arg(r.chapter).arg(label, r.snippet, r.time));
+    }
+    return out;
+}
+
+void BibleView::jumpToBookmark(const BookmarkRecord &rec)
+{
+    if (!m_module)
+        return;
+    int book = 0;
+    const QVector<BookInfo> books = m_module->books();
+    if (rec.canonicalBook > 0) {
+        for (const BookInfo &b : books) {
+            if (m_module->canonicalBookNumber(b.id) == rec.canonicalBook) {
+                book = b.id;
+                break;
+            }
+        }
+    }
+    if (book < 1 && !rec.bookName.isEmpty()) {
+        const QString want = rec.bookName.trimmed().toLower();
+        for (const BookInfo &b : books) {
+            if (b.fullName.trimmed().toLower() == want
+                || b.shortName.trimmed().toLower() == want) {
+                book = b.id;
+                break;
+            }
+        }
+    }
+    if (book < 1) {
+        for (const BookInfo &b : books) {
+            if (b.id == rec.book) {
+                book = b.id;
+                break;
+            }
+        }
+    }
+    if (book < 1 && !books.isEmpty())
+        book = books.first().id;
+    if (book < 1)
+        return;
+
+    const QString snippet = rec.snippet.trimmed();
+    m_pendingSnippet = snippet;
+    // Не используем поиск по словам — только точная фраза закладки
+    m_lastSearchQuery.clear();
+    m_searchWholeWord = false;
+    m_searchAllForms = false;
+
+    goTo(book, qMax(1, rec.chapter), 1);
+
+    if (!snippet.isEmpty()) {
+        QTimer::singleShot(80, this, [this, snippet]() { revealTextSnippet(snippet); });
+        QTimer::singleShot(250, this, [this, snippet]() { revealTextSnippet(snippet); });
+    }
 }
 
 void BibleView::activateBookmark(int index)
@@ -4272,26 +4444,27 @@ void BibleView::activateBookmark(int index)
     const QStringList parts = list.at(index).split(QLatin1Char('|'));
     if (parts.size() < 3)
         return;
-    const int book = parts.at(0).toInt();
-    const int chapter = parts.at(1).toInt();
-    const QString snippet = parts.size() >= 4 ? parts.at(3).trimmed() : QString();
-
-    m_pendingSnippet = snippet;
-    // Не используем поиск по словам — только точная фраза закладки
-    m_lastSearchQuery.clear();
-    m_searchWholeWord = false;
-
-    goTo(book, chapter, 1);
-
-    const QString sn = snippet;
-    QTimer::singleShot(80, this, [this, sn]() { revealTextSnippet(sn); });
-    QTimer::singleShot(250, this, [this, sn]() { revealTextSnippet(sn); });
+    BookmarkRecord rec;
+    rec.book = parts.at(0).toInt();
+    rec.chapter = qMax(1, parts.at(1).toInt());
+    rec.label = parts.at(2);
+    rec.snippet = parts.size() >= 4 ? parts.at(3) : QString();
+    jumpToBookmark(rec);
 }
 
 void BibleView::clearBookmarksForCurrentModule()
 {
     if (!m_module)
         return;
+    const QString dirName = QFileInfo(m_module->path()).fileName();
+    QVector<BookmarkRecord> all = loadAllBookmarks();
+    for (int i = all.size() - 1; i >= 0; --i) {
+        const bool sameModule = (all.at(i).moduleName == m_module->name())
+                                || (!all.at(i).moduleDir.isEmpty() && all.at(i).moduleDir == dirName);
+        if (sameModule)
+            all.removeAt(i);
+    }
+    saveAllBookmarks(all);
     QSettings &s = appSettings();
     s.remove("bookmarks/" + bookmarkKey());
     s.sync();
@@ -5247,7 +5420,8 @@ void BibleView::loadChapter()
                               || type.contains(QLatin1String("concord"));
     int limit = isDictionary ? 100 : -1;
 
-    QString html = m_module->getChapterText(m_currentBook, m_currentChapter, m_lastSearchQuery, limit, m_showLupa, m_searchWholeWord);
+    QString html = m_module->getChapterText(m_currentBook, m_currentChapter, m_lastSearchQuery,
+                                            limit, m_showLupa, m_searchWholeWord, m_searchAllForms);
     // Поддержка функций модулем (для активности кнопок)
     const bool rawHasStrong = !isDictionary && !html.isEmpty()
         && (html.contains(QLatin1String("w:/?s=")) || html.contains(QLatin1String("strong.local"))
@@ -5423,11 +5597,12 @@ void BibleView::scrollToSearchMatch(const QString &query, int verse)
 }
 
 
-void BibleView::highlightSearchHit(const QString &query, int verse, bool wholeWord)
+void BibleView::highlightSearchHit(const QString &query, int verse, bool wholeWord, bool allForms)
 {
     m_highlightVerse = verse;
     m_lastSearchQuery = query.trimmed();
     m_searchWholeWord = wholeWord;
+    m_searchAllForms = allForms;
     ++m_searchGen;
     const QString q = m_lastSearchQuery;
     const int gen = m_searchGen;

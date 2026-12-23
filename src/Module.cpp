@@ -1360,7 +1360,145 @@ static QString annotateGreek(const QString &greek)
     return out.join(QString());
 }
 
-static QString highlightSearchTerms(const QString &escapedText, const QString &query, bool wholeWord = false)
+// Похоже ли слово на глагол: у глаголов добавляются глагольные окончания.
+static bool looksLikeVerb(const QString &lower)
+{
+    static const QStringList ends = {
+        QStringLiteral("ть"), QStringLiteral("ти"), QStringLiteral("чь"),
+        QStringLiteral("ться"), QStringLiteral("тся"), QStringLiteral("ет"), QStringLiteral("ёт"),
+        QStringLiteral("ит"), QStringLiteral("ут"), QStringLiteral("ют"), QStringLiteral("ат"),
+        QStringLiteral("ят"), QStringLiteral("ешь"), QStringLiteral("ишь"), QStringLiteral("ем"),
+        QStringLiteral("им"), QStringLiteral("ете"), QStringLiteral("ите"),
+        QStringLiteral("ил"), QStringLiteral("ила"), QStringLiteral("ило"), QStringLiteral("или"),
+        QStringLiteral("ал"), QStringLiteral("ала"), QStringLiteral("ало"), QStringLiteral("али"),
+        QStringLiteral("ял"), QStringLiteral("яла"), QStringLiteral("яло"), QStringLiteral("яли"),
+        QStringLiteral("ел"), QStringLiteral("ела"), QStringLiteral("ело"), QStringLiteral("ели"),
+        QStringLiteral("л"), QStringLiteral("ла"), QStringLiteral("ло"), QStringLiteral("ли")
+    };
+    for (const QString &e : ends) {
+        if (lower.endsWith(e))
+            return true;
+    }
+    return false;
+}
+
+// Окончания русских словоформ: падежи, числа, прилагательные; для глаголов — ещё и глагольные.
+static QStringList russianFormSuffixes(bool verbal)
+{
+    static const QStringList common = {
+        QStringLiteral("а"), QStringLiteral("я"), QStringLiteral("о"), QStringLiteral("е"),
+        QStringLiteral("у"), QStringLiteral("ю"), QStringLiteral("ы"), QStringLiteral("и"),
+        QStringLiteral("ь"), QStringLiteral("й"),
+        QStringLiteral("ом"), QStringLiteral("ем"), QStringLiteral("ём"),
+        QStringLiteral("ой"), QStringLiteral("ей"),
+        QStringLiteral("ою"), QStringLiteral("ею"), QStringLiteral("ью"),
+        QStringLiteral("ам"), QStringLiteral("ям"), QStringLiteral("ах"), QStringLiteral("ях"),
+        QStringLiteral("ов"), QStringLiteral("ев"), QStringLiteral("ами"), QStringLiteral("ями"),
+        QStringLiteral("ый"), QStringLiteral("ий"), QStringLiteral("ая"), QStringLiteral("яя"),
+        QStringLiteral("ое"), QStringLiteral("ее"), QStringLiteral("ые"), QStringLiteral("ие"),
+        QStringLiteral("ого"), QStringLiteral("его"), QStringLiteral("ому"), QStringLiteral("ему"),
+        QStringLiteral("ым"), QStringLiteral("им"), QStringLiteral("ых"), QStringLiteral("их"),
+        QStringLiteral("ую"), QStringLiteral("юю")
+    };
+    if (!verbal)
+        return common;
+    static const QStringList verb = {
+        QStringLiteral("ть"), QStringLiteral("ти"), QStringLiteral("чь"),
+        QStringLiteral("ться"), QStringLiteral("тся"),
+        QStringLiteral("л"), QStringLiteral("ла"), QStringLiteral("ло"), QStringLiteral("ли"),
+        QStringLiteral("ил"), QStringLiteral("ила"), QStringLiteral("ило"), QStringLiteral("или"),
+        QStringLiteral("ал"), QStringLiteral("ала"), QStringLiteral("ало"), QStringLiteral("али"),
+        QStringLiteral("ял"), QStringLiteral("яла"), QStringLiteral("яло"), QStringLiteral("яли"),
+        QStringLiteral("ел"), QStringLiteral("ела"), QStringLiteral("ело"), QStringLiteral("ели"),
+        QStringLiteral("ешь"), QStringLiteral("ишь"), QStringLiteral("ет"), QStringLiteral("ёт"),
+        QStringLiteral("ит"), QStringLiteral("ём"), QStringLiteral("им"),
+        QStringLiteral("ете"), QStringLiteral("ёте"), QStringLiteral("ите"),
+        QStringLiteral("ут"), QStringLiteral("ют"), QStringLiteral("ат"), QStringLiteral("ят"),
+        QStringLiteral("ай"), QStringLiteral("яй"), QStringLiteral("йте"), QStringLiteral("яйте"),
+        QStringLiteral("ать"), QStringLiteral("ять"), QStringLiteral("ить"),
+        QStringLiteral("еть"), QStringLiteral("ыть"), QStringLiteral("уть"), QStringLiteral("оть")
+    };
+    QStringList all = common;
+    all << verb;
+    return all;
+}
+
+// Основы слова: сама основа и вариант с выпавшей гласной («любовь» → «любов», «любв»).
+static QStringList wordFormStems(const QString &word)
+{
+    const QString w = word.trimmed();
+    if (w.isEmpty())
+        return {};
+    const QString lower = w.toLower();
+    const QStringList suffixes = russianFormSuffixes(looksLikeVerb(lower));
+    int bestLen = 0;
+    for (const QString &suf : suffixes) {
+        if (w.size() - suf.size() < 2)
+            continue;
+        if (lower.endsWith(suf) && suf.size() > bestLen)
+            bestLen = suf.size();
+    }
+    const QString stem = w.left(w.size() - bestLen);
+    QStringList out;
+    out << stem;
+    const QString stemLower = stem.toLower();
+    static const QString vowels = QStringLiteral("аеёиоуыэюя");
+    int vpos = -1;
+    for (int i = stemLower.size() - 1; i >= 1; --i) {
+        if (vowels.contains(stemLower.at(i))) {
+            vpos = i;
+            break;
+        }
+    }
+    if (vpos > 0) {
+        const QString alt = stem.left(vpos) + stem.mid(vpos + 1);
+        if (alt.size() >= 2 && !out.contains(alt))
+            out << alt;
+    }
+    // Особые чередования основ: «Христос — Христа», «мать — матери», «дочь — дочери».
+    if (lower == QStringLiteral("христос"))
+        out << w.left(5);
+    else if (lower == QStringLiteral("мать") || lower == QStringLiteral("дочь"))
+        out << (w.left(3) + QStringLiteral("ер"));
+    out.removeDuplicates();
+    return out;
+}
+
+QString Module::wordFormsPattern(const QString &word)
+{
+    const QStringList stems = wordFormStems(word);
+    if (stems.isEmpty())
+        return QRegularExpression::escape(word);
+    QStringList stemsEsc;
+    for (const QString &s : stems)
+        stemsEsc << QRegularExpression::escape(s);
+    QStringList endings;
+    for (const QString &suf : russianFormSuffixes(looksLikeVerb(word.toLower())))
+        endings << QRegularExpression::escape(suf);
+    return QStringLiteral("(?:%1)(?:%2|)")
+        .arg(stemsEsc.join(QLatin1Char('|')), endings.join(QLatin1Char('|')));
+}
+
+// Общее начало основ — для быстрого отбора строк через LIKE.
+static QString wordFormsPrefix(const QString &word)
+{
+    const QStringList stems = wordFormStems(word);
+    if (stems.isEmpty())
+        return QString();
+    QString p = stems.first();
+    for (int i = 1; i < stems.size(); ++i) {
+        const QString &s = stems.at(i);
+        int k = 0;
+        while (k < p.size() && k < s.size()
+               && p.at(k).toLower() == s.at(k).toLower())
+            ++k;
+        p.truncate(k);
+    }
+    return p.size() >= 2 ? p : QString();
+}
+
+static QString highlightSearchTerms(const QString &escapedText, const QString &query,
+                                    bool wholeWord = false, bool allForms = false)
 {
     if (query.trimmed().isEmpty() || escapedText.isEmpty())
         return escapedText;
@@ -1372,8 +1510,9 @@ static QString highlightSearchTerms(const QString &escapedText, const QString &q
         if (term.isEmpty())
             return;
         QRegularExpression::PatternOptions opts = QRegularExpression::CaseInsensitiveOption;
-        QString pattern = QRegularExpression::escape(term);
-        if (wholeWord)
+        QString pattern = allForms ? Module::wordFormsPattern(term)
+                                   : QRegularExpression::escape(term);
+        if ((wholeWord || allForms) && !term.contains(QLatin1Char(' ')))
             pattern = QStringLiteral("(?<!\\p{L})") + pattern + QStringLiteral("(?!\\p{L})");
         QRegularExpression re(pattern, opts | QRegularExpression::UseUnicodePropertiesOption);
         auto it = re.globalMatch(escapedText);
@@ -1387,7 +1526,7 @@ static QString highlightSearchTerms(const QString &escapedText, const QString &q
     const QString phrase = q.toHtmlEscaped();
 
     // 1) Целая фраза целиком (приоритет)
-    if (q.contains(QLatin1Char(' '))) {
+    if (q.contains(QLatin1Char(' ')) && !allForms) {
         addMatches(phrase);
     }
 
@@ -1935,7 +2074,7 @@ int Module::canonicalBookNumber(int bookId) const
     return 0;
 }
 
-QString Module::getChapterText(int book, int chapter, const QString &highlightQuery, int limit, bool enableVerseMenu, bool highlightWholeWord) const
+QString Module::getChapterText(int book, int chapter, const QString &highlightQuery, int limit, bool enableVerseMenu, bool highlightWholeWord, bool highlightAllForms) const
 {
     if (!openDatabase())
         return {};
@@ -2148,7 +2287,7 @@ QString result;
         text.replace(QChar('\n'), QStringLiteral("<br>"));
 
         if (!highlightQuery.isEmpty())
-            text = highlightSearchTerms(text, highlightQuery, highlightWholeWord);
+            text = highlightSearchTerms(text, highlightQuery, highlightWholeWord, highlightAllForms);
 
         // Кликабельные сноски [1], [t], [12]… → note://marker
         {
@@ -2514,7 +2653,7 @@ QVector<CrossRef> Module::lookupCrossRefs(int book, int chapter, int verse)
 // Поиск по всем книгам модуля (вся таблица verses, без фильтра по book/chapter)
 
 QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSensitive,
-                                  bool exactPhrase, bool wholeWord) const
+                                  bool exactPhrase, bool wholeWord, bool allForms) const
 {
     QVector<SearchHit> hits;
     if (!openDatabase() || query.trimmed().isEmpty())
@@ -2544,9 +2683,17 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
     QString sql = QStringLiteral("SELECT book, chapter, verse, text FROM verses WHERE 1=1");
     QVariantList binds;
 
-    // Условие «в тексте есть слово/фраза» с учётом выбранного режима регистра
-    auto appendCond = [&](const QString &w) {
-        const QStringList vars = variantsOf(w);
+    // Условие «в тексте есть слово/фраза» с учётом выбранного режима регистра.
+    // Возвращает false, если условие не добавлено (отбор идёт только в C++).
+    auto appendCond = [&](const QString &w) -> bool {
+        QString needle = w;
+        if (allForms) {
+            const QString p = wordFormsPrefix(w);
+            if (p.isEmpty())
+                return false;
+            needle = p;
+        }
+        const QStringList vars = variantsOf(needle);
         sql += QStringLiteral("(");
         for (int i = 0; i < vars.size(); ++i) {
             if (i) sql += QStringLiteral(" OR ");
@@ -2559,9 +2706,20 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
             }
         }
         sql += QStringLiteral(")");
+        return true;
+    };
+    auto appendAndCond = [&](const QString &w) {
+        const QString before = sql;
+        const int bindCountBefore = binds.size();
+        sql += QStringLiteral(" AND ");
+        if (!appendCond(w)) {
+            sql = before;
+            while (binds.size() > bindCountBefore)
+                binds.removeLast();
+        }
     };
 
-    if (isPhrase && !exactPhrase) {
+    if (isPhrase && !exactPhrase && !allForms) {
         // Фраза целиком: несколько регистровых вариантов
         QStringList likeVars = variantsOf(qNorm);
         if (!caseSensitive) {
@@ -2581,16 +2739,26 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
         }
         // запасной путь: все слова есть (если регистр/пробелы мешают LIKE фразы)
         sql += QStringLiteral(" OR (");
+        bool firstCond = true;
         for (int wi = 0; wi < words.size(); ++wi) {
-            if (wi) sql += QStringLiteral(" AND ");
-            appendCond(words[wi]);
+            const QString before = sql;
+            const int bindCountBefore = binds.size();
+            if (!firstCond)
+                sql += QStringLiteral(" AND ");
+            if (!appendCond(words[wi])) {
+                sql = before;
+                while (binds.size() > bindCountBefore)
+                    binds.removeLast();
+                continue;
+            }
+            firstCond = false;
         }
+        if (firstCond)
+            sql += QStringLiteral("1=1");
         sql += QStringLiteral("))");
     } else {
-        for (const QString &w : words) {
-            sql += QStringLiteral(" AND ");
-            appendCond(w);
-        }
+        for (const QString &w : words)
+            appendAndCond(w);
     }
 
     sql += QStringLiteral(" ORDER BY book, chapter, verse LIMIT ?");
@@ -2613,11 +2781,32 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
     QRegularExpression phraseRe;
     if (isPhrase) {
         QStringList esc;
-        for (const QString &w : words)
-            esc << QRegularExpression::escape(w);
-        phraseRe.setPattern(esc.join(QStringLiteral("\\s+")));
+        for (const QString &w : words) {
+            if (allForms)
+                esc << wordFormsPattern(w);
+            else
+                esc << QRegularExpression::escape(w);
+        }
+        QString pat = esc.join(QStringLiteral("\\s+"));
+        if (allForms)
+            pat = QStringLiteral("(?<!\\p{L})") + pat + QStringLiteral("(?!\\p{L})");
+        phraseRe.setPattern(pat);
+        QRegularExpression::PatternOptions opts = QRegularExpression::UseUnicodePropertiesOption;
         if (!caseSensitive)
-            phraseRe.setPatternOptions(QRegularExpression::CaseInsensitiveOption);
+            opts |= QRegularExpression::CaseInsensitiveOption;
+        phraseRe.setPatternOptions(opts);
+    }
+    // Отдельные слова в любых формах (для одиночного запроса).
+    QVector<QRegularExpression> formRes;
+    if (!isPhrase && allForms) {
+        QRegularExpression::PatternOptions opts = QRegularExpression::UseUnicodePropertiesOption;
+        if (!caseSensitive)
+            opts |= QRegularExpression::CaseInsensitiveOption;
+        for (const QString &w : words) {
+            formRes.append(QRegularExpression(
+                QStringLiteral("(?<!\\p{L})") + wordFormsPattern(w)
+                    + QStringLiteral("(?!\\p{L})"), opts));
+        }
     }
 
     while (q.next()) {
@@ -2634,7 +2823,10 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
         const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
         if (isPhrase) {
             // обязательна целая фраза (слова подряд)
-            if (!phraseRe.match(plain).hasMatch()
+            if (allForms) {
+                if (!phraseRe.match(plain).hasMatch())
+                    continue;
+            } else if (!phraseRe.match(plain).hasMatch()
                 && (exactPhrase || !plain.contains(qNorm, cs))) {
                 continue;
             }
@@ -2655,8 +2847,14 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
                 }
             };
             bool ok = true;
-            for (const QString &w : words) {
-                if (wholeWord) {
+            for (int wi = 0; wi < words.size(); ++wi) {
+                const QString &w = words.at(wi);
+                if (allForms) {
+                    if (!formRes.at(wi).match(plain).hasMatch()) {
+                        ok = false;
+                        break;
+                    }
+                } else if (wholeWord) {
                     if (!wholeWordContains(plain, w)) {
                         ok = false;
                         break;
@@ -2685,6 +2883,15 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
             auto m = phraseRe.match(plain);
             if (m.hasMatch())
                 pos = m.capturedStart();
+        }
+        if (pos < 0 && allForms && !isPhrase) {
+            for (const auto &re : formRes) {
+                auto m = re.match(plain);
+                if (m.hasMatch()) {
+                    pos = m.capturedStart();
+                    break;
+                }
+            }
         }
         if (pos >= 0) {
             int from = qMax(0, pos - 40);

@@ -18,6 +18,20 @@ class QListWidget;
 class QTabWidget;
 class QFontComboBox;
 
+/** Закладка-заметка. Хранится отдельно от настроек панелей, переживает смену версии. */
+struct BookmarkRecord {
+    QString moduleName;   // отображаемое имя модуля
+    QString moduleDir;    // папка модуля (стабильнее имени)
+    QString bookName;     // название книги
+    int canonicalBook = 0; // номер книги по канону 1–66 (0 — неизвестно)
+    int book = 0;         // id книги в модуле
+    int chapter = 1;
+    QString label;        // автоматическая подпись
+    QString title;        // своё название (переименование)
+    QString snippet;      // цитата
+    QString time;         // дата и время
+};
+
 class BibleView : public QWidget
 {
     Q_OBJECT
@@ -51,9 +65,15 @@ public:
     /** Закладки текущего модуля (меню «Закладки»). Формат: book|chapter|label|snippet */
     QStringList bookmarkEntries() const;
     void activateBookmark(int index);
+    /** Все закладки-заметки (из отдельного файла bookmarks.json). */
+    static QVector<BookmarkRecord> loadAllBookmarks();
+    static void saveAllBookmarks(const QVector<BookmarkRecord> &list);
+    /** Перейти к закладке в текущем модуле (подбирает книгу и цитату). */
+    void jumpToBookmark(const BookmarkRecord &rec);
     void clearBookmarksForCurrentModule();
     /** Подсветить и прокрутить к найденному слову после goTo(). */
-    void highlightSearchHit(const QString &query, int verse, bool wholeWord = false);
+    void highlightSearchHit(const QString &query, int verse, bool wholeWord = false,
+                            bool allForms = false);
     /** Записать текущее место чтения в историю (для словарей, энциклопедий). */
     void recordHistoryPlace();
     void refreshHistoryList();
@@ -153,6 +173,7 @@ private:
     int m_lupaActiveVerse = 0; // стих с бледно-оранжевым фоном после лупы
     QString m_lastSearchQuery;
     bool m_searchWholeWord = false;
+    bool m_searchAllForms = false;
     int m_searchGen = 0; // отмена отложенных scrollToSearchMatch
     int m_highlightVerse = 0;
     QString m_pendingSnippet;
