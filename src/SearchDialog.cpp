@@ -38,6 +38,10 @@
 #include <QPainter>
 #include <QFontMetrics>
 #include <QResizeEvent>
+#include <QStyledItemDelegate>
+#include <QTextDocument>
+#include <QStyleOptionViewItem>
+#include <QStyle>
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QButtonGroup>
@@ -586,6 +590,163 @@ private:
     QPropertyAnimation *m_anim = nullptr;
 };
 
+static QString searchMarkOpen()
+{
+    return QStringLiteral(
+        "<mark style=\"background:#fff3a0;color:#1a2a3a;padding:0 2px;"
+        "border-radius:2px;font-weight:600;\">");
+}
+
+/** Подсветить найденное (слово, фразу или формы слова) в обычном тексте. */
+static QString highlightPlainHtml(const QString &plainText, const QString &query,
+                                  bool caseSensitive, bool exactPhrase,
+                                  bool wholeWord, bool allForms)
+{
+    if (plainText.isEmpty() || query.trimmed().isEmpty())
+        return plainText.toHtmlEscaped();
+    const QString q = query.trimmed().simplified();
+    const QStringList words = q.split(QRegularExpression(QStringLiteral("\\s+")),
+                                      Qt::SkipEmptyParts);
+    if (words.isEmpty())
+        return plainText.toHtmlEscaped();
+
+    struct Span { int start; int end; };
+    QList<Span> spans;
+    const QRegularExpression::PatternOptions baseOpts =
+        QRegularExpression::UseUnicodePropertiesOption
+        | (caseSensitive ? QRegularExpression::NoPatternOption
+                         : QRegularExpression::CaseInsensitiveOption);
+    auto addPattern = [&](const QString &pat) {
+        QRegularExpression re(pat, baseOpts);
+        auto it = re.globalMatch(plainText);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            if (m.capturedEnd() > m.capturedStart())
+                spans.append({int(m.capturedStart()), int(m.capturedEnd())});
+        }
+    };
+    auto wordPat = [&](const QString &w) {
+        QString p = allForms ? Module::wordFormsPattern(w) : QRegularExpression::escape(w);
+        if (wholeWord || allForms || exactPhrase)
+            p = QStringLiteral("(?<!\\p{L})") + p + QStringLiteral("(?!\\p{L})");
+        return p;
+    };
+
+    if (exactPhrase || allForms) {
+        if (exactPhrase && words.size() > 1) {
+            QStringList parts;
+            for (const QString &w : words)
+                parts << (allForms ? Module::wordFormsPattern(w)
+                                   : QRegularExpression::escape(w));
+            addPattern(QStringLiteral("(?<!\\p{L})")
+                       + parts.join(QStringLiteral("\\s+"))
+                       + QStringLiteral("(?!\\p{L})"));
+        } else {
+            for (const QString &w : words) {
+                if (words.size() > 1 && w.length() < 2)
+                    continue;
+                addPattern(wordPat(w));
+            }
+        }
+    } else {
+        // Сначала пробуем всю фразу, затем отдельные слова.
+        if (words.size() > 1) {
+            QStringList parts;
+            for (const QString &w : words)
+                parts << QRegularExpression::escape(w);
+            addPattern(QStringLiteral("(?<!\\p{L})")
+                       + parts.join(QStringLiteral("\\s+"))
+                       + QStringLiteral("(?!\\p{L})"));
+        }
+        if (spans.isEmpty()) {
+            for (const QString &w : words) {
+                if (words.size() > 1 && w.length() < 2)
+                    continue;
+                addPattern(wordPat(w));
+            }
+        }
+    }
+
+    if (spans.isEmpty())
+        return plainText.toHtmlEscaped();
+    std::sort(spans.begin(), spans.end(), [](const Span &a, const Span &b) {
+        return a.start < b.start;
+    });
+    QList<Span> merged;
+    for (const Span &s : spans) {
+        if (merged.isEmpty() || s.start > merged.last().end)
+            merged.append(s);
+        else if (s.end > merged.last().end)
+            merged.last().end = s.end;
+    }
+    QString out;
+    int pos = 0;
+    for (const Span &s : merged) {
+        if (s.start > pos)
+            out += plainText.mid(pos, s.start - pos).toHtmlEscaped();
+        out += searchMarkOpen();
+        out += plainText.mid(s.start, s.end - s.start).toHtmlEscaped();
+        out += QStringLiteral("</mark>");
+        pos = s.end;
+    }
+    if (pos < plainText.size())
+        out += plainText.mid(pos).toHtmlEscaped();
+    return out;
+}
+
+/** Строка списка «Найденные места» с подсветкой найденного. */
+static QString resultItemHtml(const QString &moduleName, const QString &place,
+                              const QString &snippet, const QString &query,
+                              bool caseSensitive, bool exactPhrase,
+                              bool wholeWord, bool allForms)
+{
+    QString out = QStringLiteral("%1 · <b>%2</b> — ")
+                      .arg(moduleName.toHtmlEscaped(), place.toHtmlEscaped());
+    out += highlightPlainHtml(snippet, query, caseSensitive, exactPhrase,
+                              wholeWord, allForms);
+    return out;
+}
+
+/** Рисует строку списка с подсветкой (HTML), размеры берёт из обычного текста. */
+class SearchResultDelegate : public QStyledItemDelegate
+{
+public:
+    explicit SearchResultDelegate(QObject *parent = nullptr)
+        : QStyledItemDelegate(parent) {}
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override
+    {
+        const QString html = index.data(Qt::UserRole + 9).toString();
+        if (html.isEmpty()) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        opt.text.clear();
+        QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+
+        const Theme &th = Theme::instance();
+        const bool selected = option.state & QStyle::State_Selected;
+        const QColor fg = selected ? th.selectionText() : th.text();
+        const QRect textRect = option.rect.adjusted(10, 9, -10, -9);
+        if (textRect.width() <= 0 || textRect.height() <= 0)
+            return;
+        QTextDocument doc;
+        doc.setDefaultFont(option.font);
+        doc.setDocumentMargin(0);
+        doc.setTextWidth(textRect.width());
+        doc.setHtml(QStringLiteral("<div style=\"color:%1;\">%2</div>")
+                        .arg(fg.name(), html));
+        painter->save();
+        painter->setClipRect(option.rect);
+        painter->translate(textRect.topLeft());
+        doc.drawContents(painter, QRectF(0, 0, textRect.width(), textRect.height()));
+        painter->restore();
+    }
+};
+
 SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *parent)
     : QDialog(parent)
     , m_manager(manager)
@@ -700,6 +861,25 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
     m_allForms = new QCheckBox(QString::fromUtf8("Искать все формы слова"), this);
     m_allForms->setToolTip(QString::fromUtf8(
         "Например, «любовь» найдёт также «любви» и «любовью»."));
+    m_wholePhrase->setToolTip(QString::fromUtf8(
+        "Ищет слова строго подряд и целиком: «Бог есть любовь» найдёт именно эту фразу."));
+    m_wholeWord->setToolTip(QString::fromUtf8(
+        "Ищет слово целиком: «Бог» не найдёт «Бога»."));
+    // Режимы поиска взаимоисключающие: фраза, слово целиком или все формы слова.
+    // «С учётом регистра» — отдельная настройка, её можно включить с любым режимом.
+    {
+        const QList<QCheckBox *> modes = {m_wholePhrase, m_wholeWord, m_allForms};
+        for (QCheckBox *box : modes) {
+            connect(box, &QCheckBox::toggled, this, [modes, box](bool on) {
+                if (!on)
+                    return;
+                for (QCheckBox *other : modes) {
+                    if (other != box && other->isChecked())
+                        other->setChecked(false);
+                }
+            });
+        }
+    }
     optionsRow->addWidget(m_wholePhrase);
     optionsRow->addSpacing(14);
     optionsRow->addWidget(m_caseSensitive);
@@ -784,6 +964,7 @@ SearchDialog::SearchDialog(ModuleManager *manager, Module *current, QWidget *par
     m_results = new QListWidget(leftPanel);
     m_results->setAlternatingRowColors(true);
     m_results->setWordWrap(true);
+    m_results->setItemDelegate(new SearchResultDelegate(m_results));
     m_results->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_results->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_results->verticalScrollBar()->setSingleStep(24);
@@ -965,6 +1146,19 @@ void SearchDialog::restoreSearchState()
         m_wholeWord->setChecked(st.value(QStringLiteral("search/wholeWord"), false).toBool());
     if (m_allForms)
         m_allForms->setChecked(st.value(QStringLiteral("search/allForms"), false).toBool());
+    // В сохранённых настройках могло остаться несколько режимов — оставляем один.
+    {
+        const QList<QCheckBox *> modes = {m_allForms, m_wholeWord, m_wholePhrase};
+        bool kept = false;
+        for (QCheckBox *box : modes) {
+            if (!box || !box->isChecked())
+                continue;
+            if (kept)
+                box->setChecked(false);
+            else
+                kept = true;
+        }
+    }
     const bool donutMode = st.value(QStringLiteral("search/statsMode"), QStringLiteral("bars"))
                                .toString() == QLatin1String("donut");
     if (m_statsDonutBtn)
@@ -1045,64 +1239,6 @@ bool SearchDialog::eventFilter(QObject *watched, QEvent *event)
     return QDialog::eventFilter(watched, event);
 }
 
-static QString highlightPreviewText(const QString &escapedText, const QString &query,
-                                    bool wholeWord, bool allForms)
-{
-    if (query.trimmed().isEmpty() || escapedText.isEmpty())
-        return escapedText;
-    struct Span { int start; int end; };
-    QList<Span> spans;
-    auto addMatches = [&](const QString &term) {
-        if (term.isEmpty()) return;
-        QString pattern = allForms ? Module::wordFormsPattern(term)
-                                   : QRegularExpression::escape(term);
-        if ((wholeWord || allForms) && !term.contains(QLatin1Char(' ')))
-            pattern = QStringLiteral("(?<!\\p{L})") + pattern + QStringLiteral("(?!\\p{L})");
-        QRegularExpression re(pattern,
-                              QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
-        auto it = re.globalMatch(escapedText);
-        while (it.hasNext()) {
-            auto m = it.next();
-            spans.append({(int)m.capturedStart(), (int)m.capturedEnd()});
-        }
-    };
-    const QString q = query.trimmed().simplified().toHtmlEscaped();
-    if (q.contains(QLatin1Char(' ')) && !allForms) {
-        addMatches(q);
-    }
-    if (spans.isEmpty()) {
-        const QStringList words = q.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
-        for (const QString &w : words) {
-            if (w.length() < 2) continue;
-            addMatches(w);
-        }
-    }
-    if (spans.isEmpty() && !q.contains(QLatin1Char(' ')) && q.length() >= 2)
-        addMatches(q);
-    if (spans.isEmpty())
-        return escapedText;
-    std::sort(spans.begin(), spans.end(), [](const Span &a, const Span &b){ return a.start < b.start; });
-    QList<Span> merged;
-    for (const Span &s : spans) {
-        if (merged.isEmpty() || s.start > merged.last().end)
-            merged.append(s);
-        else if (s.end > merged.last().end)
-            merged.last().end = s.end;
-    }
-    QString out;
-    int pos = 0;
-    for (const Span &s : merged) {
-        if (s.start > pos)
-            out += escapedText.mid(pos, s.start - pos);
-        out += QStringLiteral("<mark style=\"background:#fff3a0;color:#1a2a3a;padding:0 2px;border-radius:2px;font-weight:600;\">");
-        out += escapedText.mid(s.start, s.end - s.start);
-        out += QStringLiteral("</mark>");
-        pos = s.end;
-    }
-    if (pos < escapedText.size())
-        out += escapedText.mid(pos);
-    return out;
-}
 
 void SearchDialog::updatePreview()
 {
@@ -1128,10 +1264,12 @@ void SearchDialog::updatePreview()
     if (text.isEmpty())
         text = QString::fromUtf8("Текст места не найден.");
     const Theme &th = Theme::instance();
-    QString body = text.toHtmlEscaped();
+    const bool caseSensitive = m_caseSensitive && m_caseSensitive->isChecked();
+    const bool exactPhrase = m_wholePhrase && m_wholePhrase->isChecked();
     const bool wholeWord = m_wholeWord && m_wholeWord->isChecked();
     const bool allForms = m_allForms && m_allForms->isChecked();
-    body = highlightPreviewText(body, m_query ? m_query->text() : QString(), wholeWord, allForms);
+    QString body = highlightPlainHtml(text, m_query ? m_query->text() : QString(),
+                                      caseSensitive, exactPhrase, wholeWord, allForms);
     body.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
     m_preview->setHtml(QStringLiteral(
         "<div style='color:%1; font-weight:700; margin-bottom:6px;'>%2</div>"
@@ -1223,6 +1361,9 @@ void SearchDialog::runSearch()
         const QString place = QString::fromUtf8("%1 %2:%3").arg(abbr).arg(h.chapter).arg(h.verse);
         const QString label = QString::fromUtf8("%1 · %2 — %3").arg(m->name(), place, h.snippet);
         auto *it = new QListWidgetItem(label, m_results);
+        it->setData(Qt::UserRole + 9,
+                    resultItemHtml(m->name(), place, h.snippet, hlQuery,
+                                   cs, exact, wholeWord, allForms));
         it->setData(Qt::UserRole,
                     static_cast<qulonglong>(reinterpret_cast<quintptr>(m)));
         it->setData(Qt::UserRole + 1, h.book);

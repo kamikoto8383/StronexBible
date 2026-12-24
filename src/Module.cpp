@@ -2665,8 +2665,6 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
     if (words.isEmpty())
         return hits;
 
-    const bool isPhrase = words.size() >= 2 || exactPhrase;
-
     auto variantsOf = [caseSensitive](const QString &w) {
         QStringList v;
         v << w;
@@ -2719,47 +2717,10 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
         }
     };
 
-    if (isPhrase && !exactPhrase && !allForms) {
-        // Фраза целиком: несколько регистровых вариантов
-        QStringList likeVars = variantsOf(qNorm);
-        if (!caseSensitive) {
-            likeVars << qNorm.toLower();
-            likeVars.removeDuplicates();
-        }
-        sql += QStringLiteral(" AND (");
-        for (int i = 0; i < likeVars.size(); ++i) {
-            if (i) sql += QStringLiteral(" OR ");
-            if (caseSensitive) {
-                sql += QStringLiteral("instr(text, ?) > 0");
-                binds << likeVars[i];
-            } else {
-                sql += QStringLiteral("text LIKE ?");
-                binds << (QStringLiteral("%") + likeVars[i] + QStringLiteral("%"));
-            }
-        }
-        // запасной путь: все слова есть (если регистр/пробелы мешают LIKE фразы)
-        sql += QStringLiteral(" OR (");
-        bool firstCond = true;
-        for (int wi = 0; wi < words.size(); ++wi) {
-            const QString before = sql;
-            const int bindCountBefore = binds.size();
-            if (!firstCond)
-                sql += QStringLiteral(" AND ");
-            if (!appendCond(words[wi])) {
-                sql = before;
-                while (binds.size() > bindCountBefore)
-                    binds.removeLast();
-                continue;
-            }
-            firstCond = false;
-        }
-        if (firstCond)
-            sql += QStringLiteral("1=1");
-        sql += QStringLiteral("))");
-    } else {
-        for (const QString &w : words)
-            appendAndCond(w);
-    }
+    // Предварительный отбор в SQL: каждое слово запроса есть в тексте.
+    // Точную фразу, формы слова и границы слов проверяем ниже в C++.
+    for (const QString &w : words)
+        appendAndCond(w);
 
     sql += QStringLiteral(" ORDER BY book, chapter, verse LIMIT ?");
     binds << (limit <= 0 ? -1 : qMax(limit * 3, 200)); // -1 = без ограничения
@@ -2777,9 +2738,10 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
                                           QRegularExpression::CaseInsensitiveOption
                                               | QRegularExpression::DotMatchesEverythingOption);
     static const QRegularExpression reStrong(QStringLiteral("\\b[GHgh]\\s*\\d{1,5}[a-z]?\\b"));
-    // фраза с гибкими пробелами в plain-тексте
+    // «Искать фразу целиком»: слова строго подряд и целыми словами
+    // (с гибкими пробелами в plain-тексте).
     QRegularExpression phraseRe;
-    if (isPhrase) {
+    if (exactPhrase) {
         QStringList esc;
         for (const QString &w : words) {
             if (allForms)
@@ -2788,17 +2750,16 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
                 esc << QRegularExpression::escape(w);
         }
         QString pat = esc.join(QStringLiteral("\\s+"));
-        if (allForms)
-            pat = QStringLiteral("(?<!\\p{L})") + pat + QStringLiteral("(?!\\p{L})");
+        pat = QStringLiteral("(?<!\\p{L})") + pat + QStringLiteral("(?!\\p{L})");
         phraseRe.setPattern(pat);
         QRegularExpression::PatternOptions opts = QRegularExpression::UseUnicodePropertiesOption;
         if (!caseSensitive)
             opts |= QRegularExpression::CaseInsensitiveOption;
         phraseRe.setPatternOptions(opts);
     }
-    // Отдельные слова в любых формах (для одиночного запроса).
+    // Отдельные слова в любых формах.
     QVector<QRegularExpression> formRes;
-    if (!isPhrase && allForms) {
+    if (!exactPhrase && allForms) {
         QRegularExpression::PatternOptions opts = QRegularExpression::UseUnicodePropertiesOption;
         if (!caseSensitive)
             opts |= QRegularExpression::CaseInsensitiveOption;
@@ -2821,15 +2782,10 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
         plain = plain.simplified();
 
         const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
-        if (isPhrase) {
-            // обязательна целая фраза (слова подряд)
-            if (allForms) {
-                if (!phraseRe.match(plain).hasMatch())
-                    continue;
-            } else if (!phraseRe.match(plain).hasMatch()
-                && (exactPhrase || !plain.contains(qNorm, cs))) {
+        if (exactPhrase) {
+            // Обязательна целая фраза: слова подряд, целыми словами.
+            if (!phraseRe.match(plain).hasMatch())
                 continue;
-            }
         } else {
             auto wholeWordContains = [&](const QString &text, const QString &word) {
                 int idx = 0;
@@ -2876,20 +2832,29 @@ QVector<SearchHit> Module::search(const QString &query, int limit, bool caseSens
         h.verse = q.value(2).toInt();
         h.bookName = bookNameById(h.book);
 
-        // сниппет вокруг фразы
+        // сниппет вокруг найденного
         QString snip = plain;
-        int pos = plain.indexOf(qNorm, 0, caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive);
-        if (pos < 0 && isPhrase) {
+        const Qt::CaseSensitivity snipCs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+        int pos = -1;
+        if (exactPhrase) {
             auto m = phraseRe.match(plain);
             if (m.hasMatch())
                 pos = m.capturedStart();
-        }
-        if (pos < 0 && allForms && !isPhrase) {
+        } else if (allForms) {
             for (const auto &re : formRes) {
                 auto m = re.match(plain);
                 if (m.hasMatch()) {
                     pos = m.capturedStart();
                     break;
+                }
+            }
+        } else {
+            pos = plain.indexOf(qNorm, 0, snipCs);
+            if (pos < 0) {
+                for (const QString &w : words) {
+                    pos = plain.indexOf(w, 0, snipCs);
+                    if (pos >= 0)
+                        break;
                 }
             }
         }

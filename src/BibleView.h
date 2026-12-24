@@ -102,7 +102,7 @@ public slots:
     /** Перейти к месту и прокрутить так, чтобы стих был вверху. */
     void goToVerseAtTop(int book, int chapter, int verse);
     void scrollVerseToTop(int verse);
-    void showWordInfo(const QString &html);
+    void showWordInfo(const QString &html, bool replaceCurrent = false);
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
@@ -145,6 +145,7 @@ private slots:
     void showParagraphAnalysis(int book, int chapter, int vFrom, int vTo);
 
 private:
+    void showParallelsForVerse(int book, int chapter, int verse);
     void loadChapter();
     void reloadChapterPreservingScroll();
     void reloadChapterKeepingAnchor(int position, int yOffset);
@@ -152,7 +153,7 @@ private:
     static QString highlightTerms(const QString &escapedText, const QString &query);
     void applyTextStyle();
     void refreshPanelChromeStyle();
-    void showParallelsForVerse(int book, int chapter, int verse);
+private:
     QString bookmarkKey() const;
     void addHistoryEntry(int book, int chapter, int verse);
     void loadHistory();

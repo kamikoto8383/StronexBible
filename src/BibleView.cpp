@@ -9,6 +9,7 @@
 #include <QToolTip>
 #include <QStatusBar>
 #include <QTextDocument>
+#include <QAbstractTextDocumentLayout>
 #include <QCursor>
 #include <QCoreApplication>
 #include <QEventLoop>
@@ -256,6 +257,11 @@ protected:
 
 static QString normalizeRuBookAlias(QString s)
 {
+    // Кэш результатов (один и тот же алиас повторяется тысячами раз).
+    static QHash<QString, QString> cache;
+    const QString orig = s;
+    if (cache.contains(orig))
+        return cache.value(orig);
     s = s.trimmed();
     s.replace(QChar(0x00A0), QLatin1Char(' '));
     s.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" "));
@@ -387,12 +393,14 @@ static QString normalizeRuBookAlias(QString s)
     };
 
     struct Pair { QString key; QString name; };
-    QVector<Pair> entries;
-    entries.reserve(int(sizeof(kMap) / sizeof(kMap[0])));
-    for (const auto &e : kMap)
-        entries.append({QString::fromUtf8(e.key), QString::fromUtf8(e.name)});
-    std::sort(entries.begin(), entries.end(),
-              [](const Pair &a, const Pair &b) { return a.key.size() > b.key.size(); });
+    static QVector<Pair> entries;
+    if (entries.isEmpty()) {
+        entries.reserve(int(sizeof(kMap) / sizeof(kMap[0])));
+        for (const auto &e : kMap)
+            entries.append({QString::fromUtf8(e.key), QString::fromUtf8(e.name)});
+        std::sort(entries.begin(), entries.end(),
+                  [](const Pair &a, const Pair &b) { return a.key.size() > b.key.size(); });
+    }
 
     auto compactify = [](QString t) {
         t.remove(QLatin1Char(' '));
@@ -405,13 +413,17 @@ static QString normalizeRuBookAlias(QString s)
 
     // 1) Точное совпадение
     for (const auto &e : entries) {
-        if (low == e.key)
+        if (low == e.key) {
+            cache.insert(orig, e.name);
             return e.name;
+        }
     }
     const QString compact = compactify(low);
     for (const auto &e : entries) {
-        if (compact == compactify(e.key))
+        if (compact == compactify(e.key)) {
+            cache.insert(orig, e.name);
             return e.name;
+        }
     }
     // 2) Безопасные окончания: Матф/Матфея, Иоан/Иоанна, Кор/Коринфянам —
     //    без «иоанн»→«ион» и «тимофею»→«тит».
@@ -430,10 +442,13 @@ static QString normalizeRuBookAlias(QString s)
         if (k.size() < 3)
             continue;
         for (const char *suf : kSuffixes) {
-            if (compact == k + QString::fromUtf8(suf))
+            if (compact == k + QString::fromUtf8(suf)) {
+                cache.insert(orig, e.name);
                 return e.name;
+            }
         }
     }
+    cache.insert(orig, s);
     return s; // как есть
 }
 
@@ -863,7 +878,9 @@ static QString htmlSynodalOnly(const QString &bookName, int chapter, int verseFr
     roots << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/modules");
     // старые и альтернативные пути установки
     roots << QDir::homePath() + QStringLiteral("/.local/share/ModulariuM/modules");
+    roots << QDir::homePath() + QStringLiteral("/.local/share/StronexBible/StronexBible/modules");
     roots << QDir::homePath() + QStringLiteral("/.local/share/StronexBible/modules");
+    roots << QDir::homePath() + QStringLiteral("/.local/share/ModulariuM/ModulariuM/modules");
     roots << QDir::homePath() + QStringLiteral("/.local/share/bibleapp/modules");
     roots << QDir::homePath() + QStringLiteral("/.config/bibleapp/modules");
     roots << QDir::homePath() + QStringLiteral("/.config/ModulariuM/modules");
@@ -871,10 +888,20 @@ static QString htmlSynodalOnly(const QString &bookName, int chapter, int verseFr
     roots << QCoreApplication::applicationDirPath() + QStringLiteral("/../share/bibleapp/modules");
     roots << QStringLiteral("/usr/share/bibleapp/modules");
 
-    QString bestPath;
-    int bestScore = -1;
+    // Все подходящие модули: сначала самый «синодальный», но текст берём из
+    // первого, где этот стих реально есть (иначе ложное «не найден»).
+    // Кэш по книге: сканирование диска один раз на книгу.
+    static QHash<QString, QVector<QPair<int, QString>>> cachedCandsByBook;
+    static QHash<QString, QString> cachedAnyByBook;
+    const QString cacheKey = want;
+
+    QVector<QPair<int, QString>> candidates;
     QString anyBibleWithBook;
 
+    if (cachedCandsByBook.contains(cacheKey)) {
+        candidates = cachedCandsByBook.value(cacheKey);
+        anyBibleWithBook = cachedAnyByBook.value(cacheKey);
+    } else {
     for (const QString &root : roots) {
         QDir dir(root);
         if (!dir.exists())
@@ -919,53 +946,82 @@ static QString htmlSynodalOnly(const QString &bookName, int chapter, int verseFr
             if (anyBibleWithBook.isEmpty())
                 anyBibleWithBook = folderPath;
 
-            if (score > bestScore) {
-                bestScore = score;
-                bestPath = folderPath;
-            }
+            candidates.append({score, folderPath});
         }
     }
+    cachedCandsByBook.insert(cacheKey, candidates);
+    cachedAnyByBook.insert(cacheKey, anyBibleWithBook);
+    }
     // если по имени «синодальный» не нашли — берём любой библейский модуль с этой книгой
-    if (bestPath.isEmpty())
-        bestPath = anyBibleWithBook;
-    if (bestPath.isEmpty())
+    if (candidates.isEmpty() && !anyBibleWithBook.isEmpty())
+        candidates.append({0, anyBibleWithBook});
+    if (candidates.isEmpty())
         return QString::fromUtf8(
             "<p style='color:#666'>Не найден установленный модуль с этой книгой. "
             "Добавьте синодальный (или другой) перевод через «Моя библиотека».</p>");
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [](const QPair<int, QString> &a, const QPair<int, QString> &b) {
+                         return a.first > b.first;
+                     });
 
-    Module mod(bestPath);
-    if (!mod.isValid())
-        return QString::fromUtf8("<p style='color:#666'>Не удалось открыть синодальный модуль.</p>");
-
-    int bookId = -1;
+    QString modName;
     QString resolvedName = want;
-    for (const auto &bi : mod.books()) {
-        if (booksMatch(bi.fullName, want) || booksMatch(bi.shortName, want)) {
-            bookId = bi.id;
-            resolvedName = !bi.fullName.isEmpty() ? bi.fullName : bi.shortName;
+    QString body;
+    bool anyBookFound = false;
+    for (const auto &cand : candidates) {
+        Module mod(cand.second);
+        if (!mod.isValid())
+            continue;
+
+        int bookId = -1;
+        QString candName = want;
+        for (const auto &bi : mod.books()) {
+            if (booksMatch(bi.fullName, want) || booksMatch(bi.shortName, want)) {
+                bookId = bi.id;
+                candName = !bi.fullName.isEmpty() ? bi.fullName : bi.shortName;
+                break;
+            }
+        }
+        if (bookId < 0)
+            continue;
+        anyBookFound = true;
+
+        // Псалтирь: LXX/еврейская нумерация расходится — подбираем главу.
+        int effChapter = chapter;
+        if (canon == 19) {
+            if (mod.getVerseText(bookId, chapter, verseFrom).trimmed().isEmpty()) {
+                if (chapter > 1 && !mod.getVerseText(bookId, chapter - 1, verseFrom).trimmed().isEmpty())
+                    effChapter = chapter - 1;
+                else if (!mod.getVerseText(bookId, chapter + 1, verseFrom).trimmed().isEmpty())
+                    effChapter = chapter + 1;
+            }
+        }
+        QString candBody;
+        for (int v = verseFrom; v <= verseTo; ++v) {
+            QString vt = mod.getVerseText(bookId, effChapter, v);
+            if (vt.trimmed().isEmpty()) continue;
+            vt = clipToSingleVerse(vt, v);
+            vt.replace(QRegularExpression(QStringLiteral("<br\\s*/?>"), QRegularExpression::CaseInsensitiveOption), QStringLiteral(" "));
+            vt.replace(QRegularExpression(QStringLiteral("<a\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption), QString());
+            vt.replace(QStringLiteral("</a>"), QString());
+            candBody += QStringLiteral(
+                "<div style='margin:0.35em 0; line-height:1.55'>"
+                "<sup style='color:#8a5a2b;font-weight:700'>%1</sup> %2</div>")
+                        .arg(v).arg(vt);
+        }
+        if (!candBody.isEmpty()) {
+            body = candBody;
+            resolvedName = candName;
+            modName = mod.name();
             break;
         }
     }
-    if (bookId < 0) {
-        return QString::fromUtf8(
-            "<p style='color:#666'>В синодальном переводе не найдена книга «%1».</p>")
-            .arg(want.toHtmlEscaped());
-    }
-
-    QString body;
-    for (int v = verseFrom; v <= verseTo; ++v) {
-        QString vt = mod.getVerseText(bookId, chapter, v);
-        if (vt.trimmed().isEmpty()) continue;
-        vt = clipToSingleVerse(vt, v);
-        vt.replace(QRegularExpression(QStringLiteral("<br\\s*/?>"), QRegularExpression::CaseInsensitiveOption), QStringLiteral(" "));
-        vt.replace(QRegularExpression(QStringLiteral("<a\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption), QString());
-        vt.replace(QStringLiteral("</a>"), QString());
-        body += QStringLiteral(
-            "<div style='margin:0.35em 0; line-height:1.55'>"
-            "<sup style='color:#8a5a2b;font-weight:700'>%1</sup> %2</div>")
-                    .arg(v).arg(vt);
-    }
     if (body.isEmpty()) {
+        if (!anyBookFound) {
+            return QString::fromUtf8(
+                "<p style='color:#666'>В синодальном переводе не найдена книга «%1».</p>")
+                .arg(want.toHtmlEscaped());
+        }
         return QString::fromUtf8(
             "<p style='color:#666'>Стих %1 %2:%3 в синодальном переводе не найден.</p>")
             .arg(resolvedName.toHtmlEscaped()).arg(chapter).arg(verseFrom);
@@ -981,7 +1037,7 @@ static QString htmlSynodalOnly(const QString &bookName, int chapter, int verseFr
                "<div style='font-size:1.1em; font-weight:700; color:#2c1810; margin-bottom:0.45em'>%1</div>"
                "<div style='color:#6a5a40; font-size:12px; margin:0 0 0.6em 0'>%2</div>"
                "<div style='color:#1a120a; line-height:1.5'>%3</div>")
-        .arg(refLabel.toHtmlEscaped(), mod.name().toHtmlEscaped(), body);
+        .arg(refLabel.toHtmlEscaped(), modName.toHtmlEscaped(), body);
 }
 
 /** Делает кликабельными полные ссылки: «2 Цар 22:16», «Иов 37:10», «Исх 3:2-6; 13:21-22». */
@@ -1004,7 +1060,7 @@ static QString linkifyBibleRefs(const QString &html)
         QStringLiteral(
             "(?<![\\w#/=])"
             "("
-              "(?:\\d{1,2}\\s*)?"
+              "(?:\\d{1,2}(?:[-–—]?е|[-–—]?oe)?\\s*)?"   // 1 / 2 / 3 / 1-е перед книгой
               // «Ин», «Матф.», «1Кор», «Ис.Нав»
               "(?:[А-Яа-яЁёA-Za-z]{2,}(?:\\.[А-Яа-яЁёA-Za-z]+)?)\\.?"
               // второе слово только для составных книг
@@ -1050,12 +1106,35 @@ static QString linkifyBibleRefs(const QString &html)
         int ch = 0, v1 = 0, v2 = 0;
         QString vis;
     };
+    // Границы уже существующих ссылок: внутрь <a>…</a> новые не вставляем,
+    // иначе теряется настоящий адрес (например, «B:560 5:2,8,15» → «Кол 5:2»).
+    QVector<QPair<int, int>> anchorRanges;
+    {
+        static const QRegularExpression reAnchor(
+            QStringLiteral("<a\\b[^>]*>.*?</a>"),
+            QRegularExpression::CaseInsensitiveOption
+                | QRegularExpression::DotMatchesEverythingOption);
+        auto ai = reAnchor.globalMatch(work);
+        while (ai.hasNext()) {
+            const auto am = ai.next();
+            anchorRanges.append({int(am.capturedStart()), int(am.capturedEnd())});
+        }
+    }
+    auto overlapsAnchor = [&anchorRanges](int from, int to) {
+        for (const auto &r : anchorRanges) {
+            if (from < r.second && to > r.first)
+                return true;
+        }
+        return false;
+    };
     QList<Hit> hits;
 
     auto it = reFull.globalMatch(work);
     while (it.hasNext()) {
         const auto m = it.next();
         const int from = int(m.capturedStart());
+        if (overlapsAnchor(from, int(m.capturedEnd())))
+            continue;
         const QString before = work.mid(qMax(0, from - 20), 20);
         if (before.contains(QLatin1String("href=")) || before.contains(QLatin1String("<a ")))
             continue;
@@ -1083,10 +1162,53 @@ static QString linkifyBibleRefs(const QString &html)
             || low == QLatin1String("vs") || low == QLatin1String("и"))
             continue;
 
+        auto stripPrefix = [](QString s) {
+            s = s.trimmed();
+            static const QStringList prefs = {
+                QStringLiteral("см."), QStringLiteral("ср."), QStringLiteral("ст."), QStringLiteral("с."),
+                QStringLiteral("см"), QStringLiteral("ср"), QStringLiteral("ст"), QStringLiteral("с")};
+            for (const QString &p : prefs) {
+                const QString low = s.toLower();
+                if (low.startsWith(p.toLower()) && p.size() < s.size()
+                    && (s.at(p.size()) == QLatin1Char('.') || s.at(p.size()) == QLatin1Char(' '))) {
+                    int pos = p.size();
+                    while (pos < s.size() && (s.at(pos) == QLatin1Char('.') || s.at(pos) == QLatin1Char(' ')))
+                        ++pos;
+                    if (pos < s.size())
+                        return s.mid(pos).trimmed();
+                }
+            }
+            return s;
+        };
+        const QString cleanBookRaw = stripPrefix(bookRaw);
+
+        // Только настоящие названия книг: «до 6:10», «см. 3:17», «Стихи 4:1» — не ссылки.
+        {
+            static const QStringList kExtraBooks = {
+                QString::fromUtf8("Премудрость Соломона"),
+                QString::fromUtf8("Премудрость Сираха"),
+                QString::fromUtf8("Товит"), QString::fromUtf8("Иудифь"),
+                QString::fromUtf8("Варух"), QString::fromUtf8("Послание Иеремии"),
+                QString::fromUtf8("3 Маккавейская")
+            };
+            const QString normBook = normalizeRuBookAlias(cleanBookRaw);
+            bool knownBook = canonicalBookNumber(cleanBookRaw) > 0;
+            if (!knownBook) {
+                for (const QString &n : kExtraBooks) {
+                    if (normBook.trimmed().compare(n, Qt::CaseInsensitive) == 0) {
+                        knownBook = true;
+                        break;
+                    }
+                }
+            }
+            if (!knownBook)
+                continue;
+        }
+
         Hit h;
         h.from = from;
         h.to = int(m.capturedEnd());
-        h.book = normalizeRuBookAlias(bookRaw);
+        h.book = normalizeRuBookAlias(cleanBookRaw);
         h.ch = m.captured(2).toInt();
         h.v1 = m.captured(3).toInt();
         h.v2 = m.captured(4).isEmpty() ? h.v1 : m.captured(4).toInt();
@@ -1099,6 +1221,8 @@ static QString linkifyBibleRefs(const QString &html)
     while (itc.hasNext()) {
         const auto m = itc.next();
         const int from = int(m.capturedStart());
+        if (overlapsAnchor(from, int(m.capturedEnd())))
+            continue;
         bool overlap = false;
         for (const Hit &h : hits) {
             if (from < h.to && int(m.capturedEnd()) > h.from) {
@@ -1150,6 +1274,7 @@ static QString linkifyBibleRefs(const QString &html)
     result += work.mid(cursor);
     return result;
 }
+
 
 
 
@@ -1467,6 +1592,7 @@ class WordInfoWindow : public QMainWindow
         QString title;
         QString html;
         int scroll = 0;
+        int scrollMax = 0;
         double ratio = 0.0;
         int charPos = 0;
     };
@@ -1557,6 +1683,8 @@ public:
         m_browser->setOpenExternalLinks(false);
         m_browser->setReadOnly(true);
         m_browser->setTextInteractionFlags(Qt::TextBrowserInteraction);
+        m_browser->installEventFilter(this);
+        m_browser->viewport()->installEventFilter(this);
         lay->addWidget(m_browser, 1);
 
         // Аудио-панель (скрыта, если файла нет)
@@ -1859,6 +1987,24 @@ public:
         }
     }
 
+    bool eventFilter(QObject *obj, QEvent *event) override
+    {
+        if ((obj == m_browser || obj == m_browser->viewport())
+            && event->type() == QEvent::MouseButtonRelease) {
+            QMouseEvent *me = static_cast<QMouseEvent *>(event);
+            if (me->button() == Qt::LeftButton) {
+                QPoint docPos = me->pos() + QPoint(m_browser->horizontalScrollBar()->value(),
+                                                   m_browser->verticalScrollBar()->value());
+                QString href = m_browser->document()->documentLayout()->anchorAt(docPos);
+                if (!href.isEmpty()) {
+                    onPopupAnchorClicked(QUrl(href));
+                    return true;
+                }
+            }
+        }
+        return QMainWindow::eventFilter(obj, event);
+    }
+
     void setExternalAnchorHandler(const std::function<void(const QUrl &)> &handler)
     {
         m_externalAnchorHandler = handler;
@@ -1956,6 +2102,11 @@ public:
     {
         if (!m_browser)
             return;
+        // Новый текст — старые отложенные восстановления позиции отменяем.
+        m_restoreGen++;
+        m_restoreDone = true;
+        if (m_rangeConn)
+            disconnect(m_rangeConn);
         setWindowTitle(m_currentTitle.isEmpty() ? QString::fromUtf8("Справка") : m_currentTitle);
         applyPaperStyle();
         QString body = linkifyBibleRefs(m_currentHtml);
@@ -2020,6 +2171,7 @@ public:
     {
         m_history.clear();
         m_hasClickSnapshot = false;
+        m_pendingLookupId = 0;
         m_isCommentaryMode = false;
         m_commentSections.clear();
         m_commentHeader.clear();
@@ -2079,6 +2231,7 @@ public:
         if (m_browser) {
             if (QScrollBar *bar = m_browser->verticalScrollBar()) {
                 e.scroll = bar->value();
+                e.scrollMax = bar->maximum();
                 e.ratio = (bar->maximum() > 0)
                               ? double(bar->value()) / double(bar->maximum())
                               : 0.0;
@@ -2108,52 +2261,87 @@ public:
     void restoreScroll(const HistEntry &e)
     {
         m_pendingRestore = e;
-        m_restoreTries = 0;
-        // Много попыток: setHtml + layout + шрифты асинхронны
-        static const int delaysMs[] = {0, 10, 25, 50, 100, 180, 300, 500, 800};
-        for (int d : delaysMs) {
-            QTimer::singleShot(d, this, [this]() { tryRestoreScroll(); });
-        }
-    }
-
-    void tryRestoreScroll()
-    {
+        m_restoreGen++;
+        m_restoreDone = false;
+        if (m_rangeConn)
+            disconnect(m_rangeConn);
         if (!m_browser)
             return;
         QScrollBar *bar = m_browser->verticalScrollBar();
-        QTextDocument *doc = m_browser->document();
-        if (!bar || !doc)
-            return;
-
-        if (m_browser->viewport()->width() > 0)
-            doc->setTextWidth(m_browser->viewport()->width());
-
-        const HistEntry e = m_pendingRestore;
-        const int charCount = doc->characterCount();
-
-        // 1) Якорь по символу
-        if (e.charPos > 0 && charCount > 1) {
-            QTextCursor c(doc);
-            c.setPosition(qMin(e.charPos, charCount - 1));
-            m_browser->setTextCursor(c);
-            m_browser->ensureCursorVisible();
-        }
-
-        // 2) Точная позиция скроллбара (ratio важнее абсолютного scroll)
-        if (bar->maximum() > 0) {
-            int target = e.scroll;
-            if (e.ratio > 0.0005)
-                target = int(e.ratio * double(bar->maximum()) + 0.5);
-            bar->setValue(qBound(0, target, bar->maximum()));
-        } else if ((e.ratio > 0.01 || e.scroll > 0) && charCount > 20 && m_restoreTries < 30) {
-            ++m_restoreTries;
-            QTimer::singleShot(40, this, [this]() { tryRestoreScroll(); });
+        if (!bar) {
+            m_restoreDone = true;
             return;
         }
-        ++m_restoreTries;
+        const int gen = m_restoreGen;
+        // QTextBrowser выставляет полный диапазон прокрутки не сразу после setHtml.
+        // Ждём его родной сигнал и только тогда ставим позицию — без ручного
+        // пересчёта размеров документа.
+        m_rangeConn = connect(bar, &QScrollBar::rangeChanged, this,
+                              [this, gen](int, int) { applyRestore(gen, false); });
+        // Страховка: если окно или шрифт изменились и диапазон не совпал.
+        QTimer::singleShot(350, this, [this, gen]() { applyRestore(gen, true); });
+        QTimer::singleShot(1200, this, [this, gen]() { applyRestore(gen, true); });
+        applyRestore(gen, false);
+    }
+
+    /** Поставить прокрутку, когда QTextBrowser закончит разметку.
+     *  force=true — ширина/шрифт изменились, сохраняем долю текста. */
+    void applyRestore(int gen, bool force)
+    {
+        if (gen != m_restoreGen || m_restoreDone || !m_browser)
+            return;
+        QScrollBar *bar = m_browser->verticalScrollBar();
+        if (!bar)
+            return;
+        const HistEntry &e = m_pendingRestore;
+        const int max = bar->maximum();
+        int target = e.scroll;
+        if (!force) {
+            // Тот же текст и та же ширина окна → диапазон совпадёт.
+            if (max != e.scrollMax)
+                return;
+        } else if (max > 0 && e.scrollMax > 0) {
+            target = int(double(e.scroll) / double(e.scrollMax) * double(max) + 0.5);
+        }
+        bar->setValue(qBound(bar->minimum(), target, max));
+        m_restoreDone = true;
+        if (m_rangeConn)
+            disconnect(m_rangeConn);
+    }
+
+    /** Начать фоновый поиск: заглушка «Идёт поиск…» уже показана.
+     *  Возвращает id, по которому готовый результат заменит эту заглушку. */
+    int beginPendingLookup()
+    {
+        m_pendingLookupId = ++m_lookupSeq;
+        return m_pendingLookupId;
+    }
+
+    /** Пользователь ещё на заглушке этого поиска? Если ушёл — результат не нужен. */
+    bool consumePendingLookup(int id)
+    {
+        if (id <= 0 || m_pendingLookupId != id)
+            return false;
+        m_pendingLookupId = 0;
+        return true;
+    }
+
+    /** Заменить текущую страницу (заглушку) без записи в историю «Назад». */
+    void replacePage(const QString &title, const QString &html)
+    {
+        m_hasClickSnapshot = false;
+        m_pendingLookupId = 0;
+        m_currentTitle = title;
+        m_currentHtml = html;
+        m_isCommentaryMode = title.contains(QString::fromUtf8("комментарии"), Qt::CaseInsensitive)
+            || title.contains(QString::fromUtf8("толкован"), Qt::CaseInsensitive)
+            || title.contains(QString::fromUtf8("Переводы"), Qt::CaseInsensitive);
+        updateFilterButtonState();
+        applyPage();
     }
 
     void navigateTo(const QString &title, const QString &html) {
+        m_pendingLookupId = 0;
         // Предпочитаем снимок с клика (корректный scroll даже после async / processEvents)
         if (m_hasClickSnapshot) {
             m_history.append(m_clickSnapshot);
@@ -2174,6 +2362,7 @@ public:
     void goBack() {
         if (m_history.isEmpty()) return;
         m_hasClickSnapshot = false;
+        m_pendingLookupId = 0;
         const HistEntry prev = m_history.takeLast();
         m_currentTitle = prev.title;
         m_currentHtml = prev.html;
@@ -2453,7 +2642,11 @@ public:
     std::function<void()> m_onClosed;
     bool m_nestedRequest = false;
     HistEntry m_pendingRestore;
-    int m_restoreTries = 0;
+    int m_restoreGen = 0;
+    bool m_restoreDone = true;
+    QMetaObject::Connection m_rangeConn;
+    int m_lookupSeq = 0;
+    int m_pendingLookupId = 0;
     // Снимок позиции в момент клика по ссылке (до любой навигации / async)
     bool m_hasClickSnapshot = false;
     HistEntry m_clickSnapshot;
@@ -5093,6 +5286,11 @@ void BibleView::goToVerseAtTop(int book, int chapter, int verse)
     goTo(book, chapter, v);
     QTimer::singleShot(0, this, [this, v]() { scrollVerseToTop(v); });
     QTimer::singleShot(80, this, [this, v]() { scrollVerseToTop(v); });
+    QTimer::singleShot(250, this, [this, v]() { scrollVerseToTop(v); });
+    QTimer::singleShot(600, this, [this, v]() {
+        if (readingVerse() != v)
+            m_textView->scrollToAnchor(QStringLiteral("v%1").arg(v));
+    });
 }
 
 void BibleView::scrollVerseToTop(int verse)
@@ -5751,6 +5949,7 @@ void BibleView::showParallelsForVerse(int book, int chapter, int verse)
         QStringList roots;
         roots << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
                     + QStringLiteral("/modules");
+        roots << QDir::homePath() + QStringLiteral("/.local/share/StronexBible/StronexBible/modules");
         roots << QDir::homePath() + QStringLiteral("/.local/share/StronexBible/modules");
         roots << QDir::homePath() + QStringLiteral("/.local/share/ModulariuM/modules");
         roots << QDir::homePath() + QStringLiteral("/.local/share/bibleapp/modules");
@@ -5857,6 +6056,14 @@ void BibleView::showParallelsForVerse(int book, int chapter, int verse)
     auto plainVerse = [&](int refBook, int ch, int v) -> QString {
         if (ch <= 0 || v <= 0)
             return QString();
+        // Для Псалтири: LXX/еврейская нумерация расходится (114-116, 129-131 и др.)
+        // — пробуем соседние главы, если нужного стиха нет.
+        QStringList chs;
+        chs << QString::number(ch);
+        if (refBook == 19) {
+            if (ch > 1) chs << QString::number(ch - 1);
+            chs << QString::number(ch + 1);
+        }
         for (const auto &bm : bibles) {
             Module *m = bm.first;
             int id = bm.second.value(refBook, -1);
@@ -5864,16 +6071,20 @@ void BibleView::showParallelsForVerse(int book, int chapter, int verse)
                 id = refBook;
             if (id < 0 || !m)
                 continue;
-            QString raw = m->getVerseText(id, ch, v);
-            if (raw.isEmpty())
-                continue;
+            for (const QString &cs : chs) {
+                int cc = cs.toInt();
+                if (cc < 1 || cc > 200) continue;
+                QString raw = m->getVerseText(id, cc, v);
+                if (raw.isEmpty())
+                    continue;
             raw = stripStrongNums(raw);
             raw.replace(QRegularExpression(QStringLiteral("<[^>]+>")), QStringLiteral(" "));
             raw.replace(QChar(0x00A0), QLatin1Char(' '));
             raw = raw.simplified();
             if (!raw.isEmpty())
                 return raw;
-        }
+            } // close chs loop
+        } // close bibles loop
         return QString();
     };
 
@@ -6508,7 +6719,7 @@ void BibleView::onAnchorClicked(const QUrl &url)
     // Ссылки симфонии/MyBible: mbible:book/chapter/verse  или  B:book chapter:verse
     const QString scheme = url.scheme().toLower();
     if (scheme == QLatin1String("mbible") || scheme == QLatin1String("b")) {
-        int book = 0, chapter = 0, verse = 0;
+        int book = 0, chapter = 0, verse = 0, verseEnd = 0;
         QString parsedBookName;
         if (scheme == QLatin1String("mbible")) {
             QString p = url.path();
@@ -6526,19 +6737,41 @@ void BibleView::onAnchorClicked(const QUrl &url)
             QString s = url.toString();
             if (s.startsWith(QStringLiteral("B:"), Qt::CaseInsensitive))
                 s = s.mid(2);
-            QRegularExpression reNum(QStringLiteral("^\\s*(\\d+)\\s+(\\d+):(\\d+)"));
+            QRegularExpression reNum(QStringLiteral("^\\s*(\\d+)\\s+(\\d+):(\\d+)(?:\\s*[-–—]\\s*(\\d+))?"));
             auto mNum = reNum.match(s);
             if (mNum.hasMatch()) {
                 book = mNum.captured(1).toInt();
                 chapter = mNum.captured(2).toInt();
                 verse = mNum.captured(3).toInt();
+                verseEnd = mNum.captured(4).toInt();
             } else {
-                QRegularExpression reName(QStringLiteral("^\\s*(.+?)\\s+(\\d+):(\\d+)"));
+                QRegularExpression reName(QStringLiteral("^\\s*(.+?)\\s+(\\d+):(\\d+)(?:\\s*[-–—]\\s*(\\d+))?"));
                 auto mName = reName.match(s);
                 if (mName.hasMatch()) {
                     parsedBookName = mName.captured(1).trimmed();
                     chapter = mName.captured(2).toInt();
                     verse = mName.captured(3).toInt();
+                    verseEnd = mName.captured(4).toInt();
+                } else {
+                    // Формат «B:30 Лев 8» (номер книги, название, глава) без двоеточия
+                    QRegularExpression reCh(QStringLiteral("^\\s*(\\d+)\\s+(.+?)\\s+(\\d+)\\s*$"));
+                    auto mCh = reCh.match(s);
+                    if (mCh.hasMatch()) {
+                        book = mCh.captured(1).toInt();
+                        parsedBookName = mCh.captured(2).trimmed();
+                        chapter = mCh.captured(3).toInt();
+                        verse = 1;
+                        verseEnd = 0;
+                    } else {
+                        QRegularExpression reCh2(QStringLiteral("^\\s*(.+?)\\s+(\\d+)\\s*$"));
+                        auto mCh2 = reCh2.match(s);
+                        if (mCh2.hasMatch()) {
+                            parsedBookName = mCh2.captured(1).trimmed();
+                            chapter = mCh2.captured(2).toInt();
+                            verse = 1;
+                            verseEnd = 0;
+                        }
+                    }
                 }
             }
         }
@@ -6594,10 +6827,11 @@ void BibleView::onAnchorClicked(const QUrl &url)
                         "Осия", "Иоиль", "Амос", "Авдий", "Иона", "Михей", "Наум", "Аввакум",
                         "Софония", "Аггей", "Захария", "Малахия",
                         "Матфей", "Марк", "Лука", "Иоанн", "Деяния",
-                        "Иаков", "1 Петра", "2 Петра", "1 Иоанна", "2 Иоанна", "3 Иоанна", "Иуда",
                         "Римлянам", "1 Коринфянам", "2 Коринфянам", "Галатам", "Ефесянам",
                         "Филиппийцам", "Колоссянам", "1 Фессалоникийцам", "2 Фессалоникийцам",
-                        "1 Тимофею", "2 Тимофею", "Титу", "Филимону", "Евреям", "Откровение"
+                        "1 Тимофею", "2 Тимофею", "Титу", "Филимону", "Евреям",
+                        "Иаков", "1 Петра", "2 Петра", "1 Иоанна", "2 Иоанна", "3 Иоанна", "Иуда",
+                        "Откровение"
                     };
                     if (book < int(sizeof(stdBooks)/sizeof(stdBooks[0])))
                         bookName = QString::fromUtf8(stdBooks[book]);
@@ -6610,7 +6844,8 @@ void BibleView::onAnchorClicked(const QUrl &url)
             const QString ref = QStringLiteral("%1 %2:%3").arg(bookName).arg(chapter).arg(verse);
 
             // Пытаемся взять текст стиха из установленного синодального/библейского модуля
-            showWordInfo(htmlSynodalOnly(bookName, chapter, verse, verse));
+            showWordInfo(htmlSynodalOnly(bookName, chapter, verse,
+                                         verseEnd > verse ? verseEnd : verse));
         }
         return;
     }
@@ -6921,8 +7156,11 @@ void BibleView::onAnchorClicked(const QUrl &url)
                           .arg(label.toHtmlEscaped());
         showWordInfo(loading);
     }
+    // Готовый результат ДОЛЖЕН заменить заглушку «Идёт поиск…», а не добавить
+    // её в историю: иначе «Назад» вернёт на заглушку, а не на текст, который читали.
+    const int lookupId = m_wordWindow ? m_wordWindow->beginPendingLookup() : 0;
 
-    QThread *worker = QThread::create([self, wordCopy, strongCopy, meaningCopy]() {
+    QThread *worker = QThread::create([self, wordCopy, strongCopy, meaningCopy, lookupId]() {
         QString html;
         QString strongNorm = strongCopy.trimmed().toUpper();
         if (!strongNorm.isEmpty() && strongNorm.at(0).isDigit())
@@ -7052,10 +7290,13 @@ void BibleView::onAnchorClicked(const QUrl &url)
             return;
         const QString htmlOut = html;
         const QString strongForAudio = strongNorm;
-        QMetaObject::invokeMethod(self.data(), [self, htmlOut, strongForAudio]() {
+        QMetaObject::invokeMethod(self.data(), [self, htmlOut, strongForAudio, lookupId]() {
             if (!self)
                 return;
-            self->showWordInfo(htmlOut);
+            // Если пользователь уже ушёл с заглушки (нажал «Назад») — не уводим его.
+            if (!self->m_wordWindow || !self->m_wordWindow->consumePendingLookup(lookupId))
+                return;
+            self->showWordInfo(htmlOut, true);
             if (self->m_wordWindow)
                 self->m_wordWindow->setAudioForStrong(strongForAudio);
         }, Qt::QueuedConnection);
@@ -7064,7 +7305,7 @@ void BibleView::onAnchorClicked(const QUrl &url)
     worker->start();
 }
 
-void BibleView::showWordInfo(const QString &html)
+void BibleView::showWordInfo(const QString &html, bool replaceCurrent)
 {
     if (!m_wordWindow) {
         QWidget *top = window();
@@ -7109,7 +7350,10 @@ void BibleView::showWordInfo(const QString &html)
         else if (m_showStrongNums
                  && (htmlOut.contains(QLatin1String("G")) || htmlOut.contains(QString::fromUtf8("Стронг"))))
             title = QString::fromUtf8("Стронг / слово");
-        m_wordWindow->navigateTo(title, htmlOut);
+        if (replaceCurrent)
+            m_wordWindow->replacePage(title, htmlOut);
+        else
+            m_wordWindow->navigateTo(title, htmlOut);
     } else {
         m_wordWindow->setHtml(htmlOut);
         if (!docTitle.isEmpty())
