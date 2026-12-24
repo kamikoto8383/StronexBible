@@ -1000,15 +1000,21 @@ static QString linkifyBibleRefs(const QString &html)
 
     // Полная ссылка: [N] Книга гл:ст[-ст]
     // «2 Цар 22:16», «Лк 21:25», «Мат 3:11», «1 Кор 1:30»
-    static const QRegularExpression reFull(
+        static const QRegularExpression reFull(
         QStringLiteral(
             "(?<![\\w#/=])"
             "("
-              "(?:\\d{1,2}\\s*)?"                          // 1 / 2 / 3 перед книгой
-              "(?:[А-Яа-яЁёA-Za-z]{2,}\\.?)"             // Цар. / Иов / Лк
-              "(?:\\s+[А-Яа-яЁёA-Za-z]{2,}\\.?)?"        // опционально второе слово (Иис Нав)
+              "(?:\\d{1,2}\\s*)?"
+              // «Ин», «Матф.», «1Кор», «Ис.Нав»
+              "(?:[А-Яа-яЁёA-Za-z]{2,}(?:\\.[А-Яа-яЁёA-Za-z]+)?)\\.?"
+              // второе слово только для составных книг
+              "(?:\\s+(?:Нав(?:ин)?|Цар(?:ств)?|Пар(?:алипоменон)?|Хр|Сам|"
+                "Песн(?:ей)?|Иер(?:емии)?|Сол(?:омона)?|Сир(?:аха)?|"
+                "Макк(?:ав(?:ейская)?)?|Езд(?:ры)?|Пет(?:ра)?|"
+                "Иоан(?:на)?|Кор(?:инфянам)?|Фес(?:салоникийцам)?|"
+                "Тим(?:офею)?|Флм|Флп)\\.?)?"
             ")"
-            "(?:\\s*|\\s*\\.\\s*|\\.\\s*)"                 // «Ин 3:16» / «Ин.3:16» / «1Кор.13:4»
+            "(?:\\s*|\\s*\\.\\s*|\\.\\s*)"
             "(\\d{1,3})\\s*:\\s*(\\d{1,3})"
             "(?:\\s*[-–—]\\s*(\\d{1,3}))?"),
         QRegularExpression::UseUnicodePropertiesOption);
@@ -1054,16 +1060,27 @@ static QString linkifyBibleRefs(const QString &html)
         if (before.contains(QLatin1String("href=")) || before.contains(QLatin1String("<a ")))
             continue;
         // отсечь ложные «от G1096» и т.п.
-        const QString bookRaw = m.captured(1).trimmed();
+        QString bookRaw = m.captured(1).trimmed();
         if (bookRaw.size() <= 1)
             continue;
         if (bookRaw.at(0) == QLatin1Char('G') || bookRaw.at(0) == QLatin1Char('H'))
+            continue;
+        // «См. Быт 1:1» / «Ср. Ин 3:16» — отбросить вводное слово
+        {
+            static const QRegularExpression reSee(
+                QString::fromUtf8(R"(^(?:см|ср|см\.|ср\.|see|cf)\s+)"),
+                QRegularExpression::CaseInsensitiveOption);
+            bookRaw.replace(reSee, QString());
+            bookRaw = bookRaw.trimmed();
+        }
+        if (bookRaw.size() <= 1)
             continue;
         const QString low = bookRaw.toLower();
         if (low == QLatin1String("от") || low == QLatin1String("см") || low == QLatin1String("ср")
             || low == QLatin1String("рг") || low == QLatin1String("part") || low == QLatin1String("gen")
             || low == QLatin1String("aor") || low == QLatin1String("ind") || low == QLatin1String("med")
-            || low == QLatin1String("act") || low == QLatin1String("pass") || low == QLatin1String("dep"))
+            || low == QLatin1String("act") || low == QLatin1String("pass") || low == QLatin1String("dep")
+            || low == QLatin1String("vs") || low == QLatin1String("и"))
             continue;
 
         Hit h;
