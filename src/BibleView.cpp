@@ -265,6 +265,8 @@ static QString normalizeRuBookAlias(QString s)
     s = s.trimmed();
     s.replace(QChar(0x00A0), QLatin1Char(' '));
     s.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" "));
+    // звёздочка у второканонических книг: «Товит*», «Сирах*»
+    s.remove(QLatin1Char('*'));
     // убрать точку в конце «Притч.» / «Ин.»
     while (s.endsWith(QLatin1Char('.')) || s.endsWith(QLatin1Char(',')))
         s.chop(1);
@@ -275,6 +277,13 @@ static QString normalizeRuBookAlias(QString s)
             QString::fromUtf8(R"(^([1-4])\s*[-–—.]?\s*(?:е|я|й|ой|ый|ое|ая)?\s+)"),
             QRegularExpression::CaseInsensitiveOption);
         s.replace(reNum, QStringLiteral("\\1 "));
+    }
+    // «2 кн. Ездры», «1 кн. Маккавейская» → «2 Ездры», «1 Маккавейская»
+    {
+        static const QRegularExpression reKn(
+            QString::fromUtf8(R"(^([1-4])\s*кн\.?\s+)"),
+            QRegularExpression::CaseInsensitiveOption);
+        s.replace(reKn, QStringLiteral("\\1 "));
     }
     const QString low = s.toLower();
 
@@ -340,7 +349,7 @@ static QString normalizeRuBookAlias(QString s)
         {"от марка", "От Марка"}, {"mk", "От Марка"}, {"mrk", "От Марка"}, {"mark", "От Марка"},
         {"лк", "От Луки"}, {"лук", "От Луки"}, {"луки", "От Луки"}, {"лука", "От Луки"},
         {"от луки", "От Луки"}, {"lk", "От Луки"}, {"luke", "От Луки"},
-        {"ин", "От Иоанна"}, {"иоан", "От Иоанна"}, {"иоанна", "От Иоанна"}, {"от иоанна", "От Иоанна"},
+        {"ин", "От Иоанна"}, {"иоан", "От Иоанна"}, {"иоанн", "От Иоанна"}, {"иоанна", "От Иоанна"}, {"от иоанна", "От Иоанна"},
         {"jn", "От Иоанна"}, {"joh", "От Иоанна"}, {"john", "От Иоанна"},
         {"деян", "Деяния"}, {"деяния", "Деяния"}, {"дея", "Деяния"}, {"acts", "Деяния"}, {"act", "Деяния"},
         // --- Соборные (имена как в kCanonicalBookNames) ---
@@ -433,7 +442,7 @@ static QString normalizeRuBookAlias(QString s)
         "фея", "фей", "фею", "ка", "ки", "ку",
         "ифянам", "инфянам", "ониям", "онийцам", "олоникийцам",
         "имофею", "илиппийцам", "илимону", "фесянам", "латам", "олосянам",
-        "аралипоменон", "арств", "амкавейская", "аккавейская",
+        "аралипоменон", "арств", "амкавейская", "аккавейская", "ейская",
     };
     for (const auto &e : entries) {
         if (e.key.size() < 3)
@@ -480,6 +489,61 @@ static QImage makeLupaImage(int size = 32)
     return img;
 }
 
+/** Ссылки на пергаменте всегда тёмные: Qt иначе берёт светлый цвет ссылок
+ *  из тёмной темы приложения, и текст на бумаге плохо читается. */
+static QString ensureDarkAnchorColors(QString html)
+{
+    static const QRegularExpression reTag(
+        QStringLiteral("<a\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression reStyle(
+        QStringLiteral("style\\s*=\\s*(['\"])(.*?)\\1"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression reColor(
+        QStringLiteral("(?<![-a-zA-Z])color\\s*:\\s*([^;'\"]+)"), QRegularExpression::CaseInsensitiveOption);
+    QString out;
+    out.reserve(html.size() + 64);
+    int pos = 0;
+    auto it = reTag.globalMatch(html);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        out += html.mid(pos, int(m.capturedStart()) - pos);
+        QString tag = m.captured(0);
+        const auto sm = reStyle.match(tag);
+        if (sm.hasMatch()) {
+            QString style = sm.captured(2);
+            const auto cm = reColor.match(style);
+            bool needFix = true;
+            if (cm.hasMatch()) {
+                const QColor c(cm.captured(1).trimmed());
+                if (c.isValid()) {
+                    const double lum = (0.299 * c.red() + 0.587 * c.green()
+                                        + 0.114 * c.blue()) / 255.0;
+                    if (lum < 0.5)
+                        needFix = false;
+                }
+            }
+            if (needFix) {
+                if (cm.hasMatch())
+                    style.replace(int(cm.capturedStart()), int(cm.capturedLength()),
+                                  QStringLiteral("color:#6b3a1a"));
+                else
+                    style = QStringLiteral("color:#6b3a1a;") + style;
+                const QString quote = sm.captured(1);
+                tag.replace(int(sm.capturedStart()), int(sm.capturedLength()),
+                            QStringLiteral("style=%1%2%1").arg(quote, style));
+            }
+        } else {
+            const int gt = tag.lastIndexOf(QLatin1Char('>'));
+            if (gt >= 0)
+                tag.insert(gt, QStringLiteral(" style=\"color:#6b3a1a;text-decoration:underline;\""));
+        }
+        out += tag;
+        pos = int(m.capturedEnd());
+    }
+    out += html.mid(pos);
+    return out;
+}
+
 static void setBrowserHtml(QTextBrowser *browser, const QString &html)
 {
     if (!browser)
@@ -489,7 +553,7 @@ static void setBrowserHtml(QTextBrowser *browser, const QString &html)
     doc->addResource(QTextDocument::ImageResource,
                      QUrl(QStringLiteral("lupa://icon")),
                      QVariant::fromValue(makeLupaImage(48)));
-    browser->setHtml(html);
+    browser->setHtml(ensureDarkAnchorColors(html));
     // setHtml иногда сбрасывает ресурсы — регистрируем снова
     browser->document()->addResource(QTextDocument::ImageResource,
                                      QUrl(QStringLiteral("lupa://icon")),
@@ -865,6 +929,10 @@ static bool parseBibleRefUrl(const QUrl &url, QString *bookOut, int *chOut, int 
 
 static QString htmlSynodalOnly(const QString &bookName, int chapter, int verseFrom, int verseTo)
 {
+    // verseTo < 0 — ссылка на всю главу («B:230 2»)
+    const bool wholeChapter = verseTo < 0;
+    if (wholeChapter)
+        verseTo = verseFrom;
     if (verseTo < verseFrom)
         verseTo = verseFrom;
     if (bookName.trimmed().isEmpty() || chapter <= 0 || verseFrom <= 0)
@@ -996,8 +1064,14 @@ static QString htmlSynodalOnly(const QString &bookName, int chapter, int verseFr
                     effChapter = chapter + 1;
             }
         }
+        int effVerseTo = verseTo;
+        if (wholeChapter) {
+            const int maxV = mod.verseCount(bookId, effChapter);
+            if (maxV >= verseFrom)
+                effVerseTo = maxV;
+        }
         QString candBody;
-        for (int v = verseFrom; v <= verseTo; ++v) {
+        for (int v = verseFrom; v <= effVerseTo; ++v) {
             QString vt = mod.getVerseText(bookId, effChapter, v);
             if (vt.trimmed().isEmpty()) continue;
             vt = clipToSingleVerse(vt, v);
@@ -1016,6 +1090,9 @@ static QString htmlSynodalOnly(const QString &bookName, int chapter, int verseFr
             break;
         }
     }
+    // «B:550 11» = «гл 1» (сдвоенные цифры в данных) — пробуем первую цифру
+    if (body.isEmpty() && wholeChapter && chapter >= 11 && chapter % 11 == 0)
+        return htmlSynodalOnly(bookName, chapter / 10, verseFrom, -1);
     if (body.isEmpty()) {
         if (!anyBookFound) {
             return QString::fromUtf8(
@@ -1028,7 +1105,9 @@ static QString htmlSynodalOnly(const QString &bookName, int chapter, int verseFr
     }
 
     QString refLabel = resolvedName;
-    if (verseFrom == verseTo)
+    if (wholeChapter)
+        refLabel += QStringLiteral(" %1").arg(chapter);
+    else if (verseFrom == verseTo)
         refLabel += QStringLiteral(" %1:%2").arg(chapter).arg(verseFrom);
     else
         refLabel += QStringLiteral(" %1:%2–%3").arg(chapter).arg(verseFrom).arg(verseTo);
@@ -1918,7 +1997,7 @@ public:
         // Бумага в справке не меняется при смене темы — adaptHtml не нужен.
         return QStringLiteral(
             "<!DOCTYPE html><html><head><meta charset='utf-8'><style>%1</style></head>"
-            "<body>%2</body></html>").arg(documentCss(), html);
+            "<body>%2</body></html>").arg(documentCss(), ensureDarkAnchorColors(html));
     }
 
     void onPopupAnchorClicked(const QUrl &url)
@@ -6716,10 +6795,15 @@ void BibleView::onAnchorClicked(const QUrl &url)
         }
     }
 
-    // Ссылки симфонии/MyBible: mbible:book/chapter/verse  или  B:book chapter:verse
+    // Ссылки симфонии/MyBible/комментариев:
+    //   mbible:book/chapter/verse
+    //   B:book chapter:verse, B:book chapter, B:B:book chapter[:verse]
+    //   C:@book chapter:verse (ссылка на комментарий → открываем стих)
     const QString scheme = url.scheme().toLower();
-    if (scheme == QLatin1String("mbible") || scheme == QLatin1String("b")) {
+    if (scheme == QLatin1String("mbible") || scheme == QLatin1String("b")
+        || scheme == QLatin1String("c")) {
         int book = 0, chapter = 0, verse = 0, verseEnd = 0;
+        bool chapterOnly = false;
         QString parsedBookName;
         if (scheme == QLatin1String("mbible")) {
             QString p = url.path();
@@ -6732,45 +6816,71 @@ void BibleView::onAnchorClicked(const QUrl &url)
                 book = parts[0].toInt();
                 chapter = parts[1].toInt();
                 verse = parts[2].toInt();
+                if (parts.size() >= 4 && parts[3].toInt() > 0)
+                    verseEnd = parts[3].toInt();
             }
         } else {
             QString s = url.toString();
-            if (s.startsWith(QStringLiteral("B:"), Qt::CaseInsensitive))
+            if (s.startsWith(QStringLiteral("B:"), Qt::CaseInsensitive)
+                || s.startsWith(QStringLiteral("C:"), Qt::CaseInsensitive))
                 s = s.mid(2);
-            QRegularExpression reNum(QStringLiteral("^\\s*(\\d+)\\s+(\\d+):(\\d+)(?:\\s*[-–—]\\s*(\\d+))?"));
+            s = s.trimmed();
+            // B:B:book chapter[:verse] — второй префикс
+            if (s.startsWith(QStringLiteral("B:"), Qt::CaseInsensitive))
+                s = s.mid(2).trimmed();
+            // C:@book chapter:verse — «@» после префикса
+            while (s.startsWith(QLatin1Char('@')) || s.startsWith(QLatin1Char(' ')))
+                s = s.mid(1).trimmed();
+
+            static const QRegularExpression reNum(
+                QStringLiteral("^\\s*(\\d+)\\s+(\\d+)\\s*:\\s*(\\d+)(?:\\s*[-–—]\\s*(\\d+))?"));
+            static const QRegularExpression reNum2(
+                QStringLiteral("^\\s*(\\d+)\\s*:\\s*(\\d+)\\s*:\\s*(\\d+)(?:\\s*[-–—]\\s*(\\d+))?"));
+            // глава или список/диапазон глав: «230 2», «330 40-48», «540 8,9»
+            static const QRegularExpression reChapNum(
+                QStringLiteral("^\\s*(\\d+)\\s+(\\d+)(?:\\s*[-–—,]\\s*\\d+)*\\s*$"));
+            static const QRegularExpression reName(
+                QStringLiteral("^\\s*(.+?)\\s+(\\d+)\\s*:\\s*(\\d+)(?:\\s*[-–—]\\s*(\\d+))?"));
+            static const QRegularExpression reName2(
+                QStringLiteral("^\\s*(\\d+)\\s+(.+?)\\s+(\\d+)\\s*$"));
+            static const QRegularExpression reChapName(
+                QStringLiteral("^\\s*(.+?)\\s+(\\d+)\\s*$"));
             auto mNum = reNum.match(s);
+            if (!mNum.hasMatch())
+                mNum = reNum2.match(s);
             if (mNum.hasMatch()) {
                 book = mNum.captured(1).toInt();
                 chapter = mNum.captured(2).toInt();
                 verse = mNum.captured(3).toInt();
                 verseEnd = mNum.captured(4).toInt();
             } else {
-                QRegularExpression reName(QStringLiteral("^\\s*(.+?)\\s+(\\d+):(\\d+)(?:\\s*[-–—]\\s*(\\d+))?"));
+                auto mCh = reChapNum.match(s);
                 auto mName = reName.match(s);
-                if (mName.hasMatch()) {
+                if (mCh.hasMatch()) {
+                    book = mCh.captured(1).toInt();
+                    chapter = mCh.captured(2).toInt();
+                    verse = 1;
+                    chapterOnly = true;
+                } else if (mName.hasMatch()) {
                     parsedBookName = mName.captured(1).trimmed();
                     chapter = mName.captured(2).toInt();
                     verse = mName.captured(3).toInt();
                     verseEnd = mName.captured(4).toInt();
+                } else if (reName2.match(s).hasMatch()) {
+                    // «B:30 Лев 8» — номер книги, название, глава
+                    auto m2 = reName2.match(s);
+                    book = m2.captured(1).toInt();
+                    parsedBookName = m2.captured(2).trimmed();
+                    chapter = m2.captured(3).toInt();
+                    verse = 1;
+                    chapterOnly = true;
                 } else {
-                    // Формат «B:30 Лев 8» (номер книги, название, глава) без двоеточия
-                    QRegularExpression reCh(QStringLiteral("^\\s*(\\d+)\\s+(.+?)\\s+(\\d+)\\s*$"));
-                    auto mCh = reCh.match(s);
-                    if (mCh.hasMatch()) {
-                        book = mCh.captured(1).toInt();
-                        parsedBookName = mCh.captured(2).trimmed();
-                        chapter = mCh.captured(3).toInt();
+                    auto mCh2 = reChapName.match(s);
+                    if (mCh2.hasMatch()) {
+                        parsedBookName = mCh2.captured(1).trimmed();
+                        chapter = mCh2.captured(2).toInt();
                         verse = 1;
-                        verseEnd = 0;
-                    } else {
-                        QRegularExpression reCh2(QStringLiteral("^\\s*(.+?)\\s+(\\d+)\\s*$"));
-                        auto mCh2 = reCh2.match(s);
-                        if (mCh2.hasMatch()) {
-                            parsedBookName = mCh2.captured(1).trimmed();
-                            chapter = mCh2.captured(2).toInt();
-                            verse = 1;
-                            verseEnd = 0;
-                        }
+                        chapterOnly = true;
                     }
                 }
             }
@@ -6797,24 +6907,50 @@ void BibleView::onAnchorClicked(const QUrl &url)
                     {650,"Евреям"},{660,"Иаков"},{670,"1 Петра"},{680,"2 Петра"},
                     {690,"1 Иоанна"},{700,"2 Иоанна"},{710,"3 Иоанна"},{720,"Иуда"},
                     {730,"Откровение"},
-                    {165,"2 Ездры"},{170,"Товит"},{180,"Иудифь"},{270,"Премудрость Соломона"},
+                    {165,"2 Ездры"},{468,"3 Ездры"},{170,"Товит"},{180,"Иудифь"},{270,"Премудрость Соломона"},
                     {280,"Премудрость Сираха"},{315,"Послание Иеремии"},{320,"Варух"},
-                    {462,"1 Маккавейская"},{464,"2 Маккавейская"},{466,"3 Маккавейская"}
+                    {462,"1 Маккавейская"},{464,"2 Маккавейская"},{466,"3 Маккавейская"},
+                    {467,"4 Маккавейская"}
                 };
                 for (const auto &e : t)
                     h.insert(e.n, QString::fromUtf8(e.name));
                 return h;
             }();
 
-            QString bookName = parsedBookName;
-            // Сначала пробуем нумерацию текущего модуля: она совпадает с той,
-            // что используют комментарии/словари этого же семейства MyBible.
-            if (bookName.isEmpty() && m_module && book > 0) {
-                const QString fromModule = m_module->bookNameById(book);
-                if (!fromModule.isEmpty() && fromModule != QString::number(book))
-                    bookName = fromModule;
+            auto looksLikeBook = [](const QString &n) {
+                if (n.trimmed().size() < 2)
+                    return false;
+                if (canonicalBookNumber(n) > 0)
+                    return true;
+                const QString norm = normalizeRuBookAlias(n).toLower();
+                static const QStringList extra = {
+                    QString::fromUtf8("Товит"), QString::fromUtf8("Иудифь"),
+                    QString::fromUtf8("Премудрость Соломона"), QString::fromUtf8("Премудрость Сираха"),
+                    QString::fromUtf8("Варух"), QString::fromUtf8("Послание Иеремии"),
+                    QString::fromUtf8("1 Маккавейская"), QString::fromUtf8("2 Маккавейская"),
+                    QString::fromUtf8("3 Маккавейская"), QString::fromUtf8("4 Маккавейская"),
+                    QString::fromUtf8("2 Ездры"), QString::fromUtf8("3 Ездры")
+                };
+                for (const QString &e : extra) {
+                    if (norm == e.toLower())
+                        return true;
+                }
+                return false;
+            };
+
+            if (!parsedBookName.isEmpty() && !looksLikeBook(parsedBookName)) {
+                // «нав60 6:21» и т.п. — отбросить цифры в конце имени книги
+                static const QRegularExpression reTailDigits(QStringLiteral("\\d+$"));
+                QString stripped = parsedBookName;
+                stripped.remove(reTailDigits);
+                if (looksLikeBook(stripped))
+                    parsedBookName = stripped;
             }
-            if (bookName.isEmpty()) {
+
+            QString bookName = parsedBookName;
+            if (bookName.isEmpty() && book > 0) {
+                // Нумерация MyBible: единая для комментариев, словарей и симфоний.
+                // Не берём имя из m_module: у словарей books — это алфавитные разделы.
                 if (kBooks.contains(book)) {
                     bookName = kBooks.value(book);
                 } else if (book >= 1 && book <= 66) {
@@ -6836,16 +6972,18 @@ void BibleView::onAnchorClicked(const QUrl &url)
                     if (book < int(sizeof(stdBooks)/sizeof(stdBooks[0])))
                         bookName = QString::fromUtf8(stdBooks[book]);
                 }
-                if (bookName.isEmpty()) {
-                    bookName = QString::fromUtf8("Книга %1").arg(book);
+                if (bookName.isEmpty() && m_module) {
+                    const QString fromModule = m_module->bookNameById(book);
+                    if (looksLikeBook(fromModule))
+                        bookName = fromModule;
                 }
             }
 
-            const QString ref = QStringLiteral("%1 %2:%3").arg(bookName).arg(chapter).arg(verse);
-
-            // Пытаемся взять текст стиха из установленного синодального/библейского модуля
-            showWordInfo(htmlSynodalOnly(bookName, chapter, verse,
-                                         verseEnd > verse ? verseEnd : verse));
+            if (!bookName.isEmpty()) {
+                showWordInfo(htmlSynodalOnly(bookName, chapter, verse,
+                                             chapterOnly ? -1
+                                                         : (verseEnd > verse ? verseEnd : verse)));
+            }
         }
         return;
     }
