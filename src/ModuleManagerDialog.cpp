@@ -192,6 +192,8 @@ ModuleManagerDialog::ModuleManagerDialog(ModuleManager *manager, QWidget *parent
         makeCat(tr("Стронг"), CatStrong);
         makeCat(tr("Ключи"), CatKeys);
         makeCat(tr("Словари и справочники"), CatDict);
+        makeCat(tr("Карты"), CatMap);
+        makeCat(tr("Атласы"), CatAtlas);
         makeCat(tr("Энциклопедии"), CatEncyclopedia);
         makeCat(tr("Симфония"), CatSymphony);
         makeCat(tr("Комментарии"), CatComment);
@@ -324,6 +326,10 @@ void ModuleManagerDialog::refreshList()
             catName = QString::fromUtf8("Ключи");
         else if (cat == CatDict)
             catName = QString::fromUtf8("Словарь / справочник");
+        else if (cat == CatMap)
+            catName = QString::fromUtf8("Карта");
+        else if (cat == CatAtlas)
+            catName = QString::fromUtf8("Атлас");
         else if (cat == CatEncyclopedia)
             catName = QString::fromUtf8("Энциклопедия");
         else if (cat == CatSymphony)
@@ -373,6 +379,10 @@ void ModuleManagerDialog::refreshList()
                 what = tr("библейских переводов");
             else if (m_category == CatDict)
                 what = tr("словарей и справочников");
+            else if (m_category == CatMap)
+                what = tr("карт");
+            else if (m_category == CatAtlas)
+                what = tr("атласов");
             else if (m_category == CatComment)
                 what = tr("комментариев");
             else if (m_category == CatExposition)

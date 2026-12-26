@@ -40,7 +40,9 @@ enum ModuleCategory {
     CatStrong = 7,
     CatKeys = 8,
     CatEncyclopedia = 9,
-    CatSymphony = 10
+    CatSymphony = 10,
+    CatMap = 11,
+    CatAtlas = 12
 };
 
 struct CrossRef {

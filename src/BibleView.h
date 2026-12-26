@@ -138,6 +138,7 @@ private slots:
     void onClearHistory();
     void onAnchorClicked(const QUrl &url);
     void showVerseMenu(int book, int chapter, int verse);
+    void showMapsForVerse(int book, int chapter, int verse);
     void onToggleStrongNums(bool on);
     void onToggleGreekText(bool on);
     void onToggleParagraphs(bool on);

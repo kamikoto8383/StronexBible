@@ -1124,13 +1124,31 @@ static QString linkifyBibleRefs(const QString &html)
 {
     QString work = html;
 
-    // Убрать уже стоящие ссылки только на «гл:ст» — чтобы собрать полную «книга гл:ст»
+    // Убрать уже стоящие ссылки только на «гл:ст» — чтобы собрать полную «книга гл:ст».
+    // Но ссылки с настоящим адресом B:/mbible: не трогаем: иначе короткие
+    // ссылки в толкованиях и словарях вроде «(1:1-9)» теряют переход.
     {
         static const QRegularExpression reUnwrap(
             QStringLiteral(
-                R"(<a\b[^>]*>\s*(\d{1,3}\s*:\s*\d{1,3}(?:\s*[-–—]\s*\d{1,3})?)\s*</a>)"),
+                R"((<a\b[^>]*>)\s*(\d{1,3}\s*:\s*\d{1,3}(?:\s*[-–—]\s*\d{1,3})?)\s*</a>)"),
             QRegularExpression::CaseInsensitiveOption);
-        work.replace(reUnwrap, QStringLiteral("\\1"));
+        static const QRegularExpression reGoodHref(
+            QStringLiteral("href\\s*=\\s*[\'\"](?:B:|mbible:)"),
+            QRegularExpression::CaseInsensitiveOption);
+        QString unwrapped;
+        int pos = 0;
+        auto it = reUnwrap.globalMatch(work);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            unwrapped += work.mid(pos, int(m.capturedStart()) - pos);
+            if (reGoodHref.match(m.captured(1)).hasMatch())
+                unwrapped += m.captured(0);
+            else
+                unwrapped += m.captured(2);
+            pos = int(m.capturedEnd());
+        }
+        unwrapped += work.mid(pos);
+        work = unwrapped;
     }
 
     // Полная ссылка: [N] Книга гл:ст[-ст]
@@ -5765,6 +5783,124 @@ void BibleView::showParagraphAnalysis(int book, int chapter, int vFrom, int vTo)
     showWordInfo(html);
 }
 
+
+static QString stripHtmlTags(const QString &html);
+
+// Набор стихов текущей главы, для которых есть карты/атласы.
+static QSet<int> versesWithMapsForChapter(int book, int chapter, int canonicalBook)
+{
+    QSet<int> result;
+    QStringList roots;
+    roots << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/modules");
+    roots << QDir::homePath() + QStringLiteral("/.local/share/StronexBible/modules");
+    roots << QDir::homePath() + QStringLiteral("/.local/share/ModulariuM/modules");
+    roots << QDir::homePath() + QStringLiteral("/.local/share/bibleapp/modules");
+    roots << QDir::homePath() + QStringLiteral("/.config/StronexBible/modules");
+    roots << QDir::homePath() + QStringLiteral("/.config/ModulariuM/modules");
+    roots << QDir::homePath() + QStringLiteral("/.config/bibleapp/modules");
+    roots << QCoreApplication::applicationDirPath() + QStringLiteral("/../share/bibleapp/modules");
+    roots << QStringLiteral("/usr/share/bibleapp/modules");
+
+    auto isMapOrAtlas = [](const Module &mod) -> bool {
+        if (!mod.isValid())
+            return false;
+        if (mod.category() == CatMap || mod.category() == CatAtlas)
+            return true;
+        const QString tl = mod.type().toLower().trimmed();
+        const QString kl = mod.kind().toLower().trimmed();
+        const QString nl = mod.name().toLower();
+        if (tl.contains(QLatin1String("comment")) || tl.contains(QString::fromUtf8("коммент"))
+            || tl.contains(QLatin1String("exposit")) || tl.contains(QString::fromUtf8("толкован"))
+            || tl.contains(QLatin1String("dict")) || tl.contains(QLatin1String("lexicon"))
+            || tl.contains(QString::fromUtf8("словар")) || tl.contains(QLatin1String("bible"))
+            || tl == QLatin1String("text"))
+            return false;
+        if (nl.contains(QLatin1String("comment")) || nl.contains(QString::fromUtf8("коммент"))
+            || nl.contains(QLatin1String("exposit")) || nl.contains(QString::fromUtf8("толкован"))
+            || nl.contains(QLatin1String("dictionary")) || nl.contains(QString::fromUtf8("словар"))
+            || nl.contains(QLatin1String("bible")) || nl.contains(QString::fromUtf8("библи")))
+            return false;
+        if (kl == QLatin1String("map") || kl == QLatin1String("atlas"))
+            return true;
+        if (tl.contains(QLatin1String("map")) || tl.contains(QLatin1String("atlas"))
+            || tl.contains(QString::fromUtf8("карт")))
+            return true;
+        if (nl.contains(QRegularExpression(QStringLiteral("\\b(карт[аы]?|atlas|map)\\b"))))
+            return true;
+        return false;
+    };
+
+    for (const QString &root : roots) {
+        QDir dir(root);
+        if (!dir.exists())
+            continue;
+        for (const QString &folder : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            const QString path = dir.absoluteFilePath(folder);
+            Module mod(path);
+            if (!mod.isValid() || !isMapOrAtlas(mod))
+                continue;
+            int modBookId = -1;
+            for (const auto &b : mod.books()) {
+                // match by canonical book name
+            }
+            // Simpler: iterate all books of mod, check getVerseText for this chapter/verse.
+            // But mod books may be topics, not bible books. Handle both:
+            // 1) If mod has a book matching current book name (bible module), use it.
+            // 2) Otherwise scan articles for mentions.
+            // Find bible book id:
+            for (const auto &b : mod.books()) {
+                QString got = b.fullName.isEmpty() ? b.shortName : b.fullName;
+                int num = canonicalBookNumber(normalizeRuBookAlias(got));
+                // book here is module book id; convert to canonical
+                const int canonBook = canonicalBook;
+                if (num == canonBook) { modBookId = b.id; break; }
+            }
+            if (modBookId >= 0) {
+                // check verses in this chapter
+                // get verse count
+                // We'll just probe verses 1..200
+                for (int v = 1; v <= 200; ++v) {
+                    QString t = mod.getVerseText(modBookId, chapter, v);
+                    if (!t.trimmed().isEmpty())
+                        result.insert(v);
+                }
+            } else {
+                // scan articles
+                for (const auto &b : mod.books()) {
+                    QString t = mod.getVerseText(b.id, 1, 1);
+                    if (t.trimmed().isEmpty())
+                        continue;
+                    // parse mentions (без HTML-ссылок — перекрёстные ссылки не карты)
+                    QString cleanedArt = t;
+                    cleanedArt.remove(QRegularExpression(QStringLiteral("<a[^>]*>.*?</a>"),
+                        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption));
+                    const QString plain = stripHtmlTags(cleanedArt);
+                    static const QRegularExpression re(
+                        QString::fromUtf8(R"(([\p{L}\d][\p{L}\d\s\-–.]*?)\s+(\d+)\s*[:.]\s*(\d+)(?:\s*[-–,]\s*(\d+))?)"),
+                        QRegularExpression::UseUnicodePropertiesOption);
+                    auto it = re.globalMatch(plain);
+                    while (it.hasNext()) {
+                        const auto m = it.next();
+                        const QString nameRaw = m.captured(1).trimmed();
+                        const int ch = m.captured(2).toInt();
+                        const int v1 = m.captured(3).toInt();
+                        int v2 = m.captured(4).isEmpty() ? v1 : m.captured(4).toInt();
+                        if (v2 < v1) v2 = v1;
+                        const QString norm = normalizeRuBookAlias(nameRaw);
+                        const int bookNum = canonicalBookNumber(norm);
+                        const int canonBook = canonicalBook;
+                        if (bookNum != canonBook) continue;
+                        if (ch != chapter) continue;
+                        for (int v = v1; v <= v2; ++v)
+                            result.insert(v);
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
 void BibleView::loadChapter()
 {
 
@@ -5812,6 +5948,9 @@ void BibleView::loadChapter()
     // S# Стронг; Σ греческий в подстрочнике
     if (!isDictionary && !html.isEmpty()) {
         html = linkifyBibleRefs(html);
+        // Греческие и еврейские слова в толкованиях и справочниках остаются
+        // кликабельными (w://word), даже если модуль не распознан как подстрочник.
+        html = linkifyOrigLangWords(html);
         if (m_showStrongNums) {
             if (!interlinearHtml)
                 html = linkifyStrongNums(html);
@@ -5848,6 +5987,38 @@ void BibleView::loadChapter()
         if (!full.isEmpty())
             bookTitle = full;
     }
+    // Маркеры «Карты» рядом с лупой: для стихов, у которых есть карты/атласы.
+    if (!isDictionary && m_currentBook > 0 && m_currentChapter > 0) {
+        const int canonBook = m_module ? m_module->canonicalBookNumber(m_currentBook) : m_currentBook;
+        const QSet<int> vmap = versesWithMapsForChapter(m_currentBook, m_currentChapter, canonBook);
+        if (!vmap.isEmpty()) {
+            static const QRegularExpression reLupa(
+                QStringLiteral("<a href='verseact:(\\d+):(\\d+):(\\d+)'[^>]*><img[^>]*/></a>"));
+            QString out = html;
+            int pos = 0;
+            QRegularExpressionMatchIterator it = reLupa.globalMatch(html);
+            // collect replacements
+            QVector<QPair<int,int>> spans;
+            QVector<QString> repls;
+            while (it.hasNext()) {
+                const auto mm = it.next();
+                const int b = mm.captured(1).toInt();
+                const int c = mm.captured(2).toInt();
+                const int v = mm.captured(3).toInt();
+                if (b != m_currentBook || c != m_currentChapter || !vmap.contains(v))
+                    continue;
+                spans.append({mm.capturedStart(0), mm.capturedLength(0)});
+                repls.append(mm.captured(0) +
+                    QStringLiteral("<a href='atlasact:%1:%2:%3' style='color:#8a5a2b;text-decoration:none;"
+                                   "font-size:1.1em;margin-left:2px;vertical-align:middle;' "
+                                   "title='Карты и атласы'>🗺</a>").arg(b).arg(c).arg(v));
+            }
+            for (int i = spans.size() - 1; i >= 0; --i)
+                out.replace(spans[i].first, spans[i].second, repls[i]);
+            html = out;
+        }
+    }
+
     if (html.isEmpty()) {
         setBrowserHtml(m_textView, QString::fromUtf8(
             "<p style='color:#666'>Нет текста для %1, глава %2.</p>")
@@ -6213,6 +6384,48 @@ void BibleView::showParallelsForVerse(int book, int chapter, int verse)
 }
 
 
+
+// Удаляет HTML-теги из строки (для поиска ссылок в тексте).
+static QString stripHtmlTags(const QString &html)
+{
+    static const QRegularExpression reTag(QStringLiteral("<[^>]*>"));
+    QString result = html;
+    return result.replace(reTag, QStringLiteral(" "));
+}
+
+// Проверяет, упоминает ли текст отрывок (book, chapter, verse).
+// Распознаёт ссылки вида «Гал 1:17», «Гал 1:17-18», «Гал 1:17, 18».
+static bool textMentionsVerse(const QString &html, int book, int chapter, int verse)
+{
+    // Удаляем HTML-ссылки (перекрёстные ссылки) — они не означают карту для стиха.
+    QString cleaned = html;
+    cleaned.remove(QRegularExpression(QStringLiteral("<a[^>]*>.*?</a>"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption));
+    const QString plain = stripHtmlTags(cleaned);
+    // Паттерн: название книги (буквы/цифры/пробелы) + глава + : + стих(и)
+    static const QRegularExpression re(
+        QString::fromUtf8(R"(([\p{L}\d][\p{L}\d\s\-–.]*?)\s+(\d+)\s*[:.]\s*(\d+)(?:\s*[-–,]\s*(\d+))?)"),
+        QRegularExpression::UseUnicodePropertiesOption);
+    auto it = re.globalMatch(plain);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        const QString nameRaw = m.captured(1).trimmed();
+        const int ch = m.captured(2).toInt();
+        const int v1 = m.captured(3).toInt();
+        int v2 = m.captured(4).isEmpty() ? v1 : m.captured(4).toInt();
+        if (v2 < v1) v2 = v1;
+        const QString norm = normalizeRuBookAlias(nameRaw);
+        const int bookNum = canonicalBookNumber(norm);
+        if (bookNum != book)
+            continue;
+        if (ch != chapter)
+            continue;
+        if (verse >= v1 && verse <= v2)
+            return true;
+    }
+    return false;
+}
+
 void BibleView::showVerseMenu(int book, int chapter, int verse)
 {
     if (!m_module || book <= 0 || chapter <= 0 || verse <= 0)
@@ -6266,6 +6479,7 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
         QAction *actCopy = menu.addAction(makeMenuCopyIcon(), QString::fromUtf8("Копировать стих"));
         QAction *actBookmark = menu.addAction(makeMenuBookmarkIcon(), QString::fromUtf8("В закладки"));
         QAction *actComment = menu.addAction(makeMenuCommentIcon(), QString::fromUtf8("Комментарии и толкования"));
+        QAction *actMaps = menu.addAction(makeMenuCommentIcon(), QString::fromUtf8("Карты и атласы"));
 
         QAction *chosen = menu.exec(globalPos);
         if (!chosen)
@@ -6576,7 +6790,166 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
             m_wordWindow->raise();
             m_wordWindow->activateWindow();
         }
+        if (chosen == actMaps) {
+            showMapsForVerse(book, chapter, verse);
+            return;
+        }
     });
+}
+
+void BibleView::showMapsForVerse(int book, int chapter, int verse)
+{
+    if (!m_module || book <= 0 || chapter <= 0 || verse <= 0)
+        return;
+    const QString bookName = m_module->bookNameById(book);
+            QStringList roots;
+            roots << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/modules");
+            roots << QDir::homePath() + QStringLiteral("/.local/share/StronexBible/modules");
+            roots << QDir::homePath() + QStringLiteral("/.local/share/ModulariuM/modules");
+            roots << QDir::homePath() + QStringLiteral("/.local/share/bibleapp/modules");
+            roots << QDir::homePath() + QStringLiteral("/.config/StronexBible/modules");
+            roots << QDir::homePath() + QStringLiteral("/.config/ModulariuM/modules");
+            roots << QDir::homePath() + QStringLiteral("/.config/bibleapp/modules");
+            roots << QCoreApplication::applicationDirPath() + QStringLiteral("/../share/bibleapp/modules");
+            roots << QStringLiteral("/usr/share/bibleapp/modules");
+
+            auto isMapOrAtlas = [](const Module &mod) -> bool {
+                if (!mod.isValid())
+                    return false;
+                if (mod.category() == CatMap || mod.category() == CatAtlas)
+                    return true;
+                // Исключаем комментарии, толкования, словари, библии — их названия
+                // могут случайно содержать «карт» (например, «МакАртура»).
+                const QString tl = mod.type().toLower().trimmed();
+                const QString kl = mod.kind().toLower().trimmed();
+                const QString nl = mod.name().toLower();
+                if (tl.contains(QLatin1String("comment")) || tl.contains(QString::fromUtf8("коммент"))
+                    || tl.contains(QLatin1String("exposit")) || tl.contains(QString::fromUtf8("толкован"))
+                    || tl.contains(QLatin1String("dict")) || tl.contains(QLatin1String("lexicon"))
+                    || tl.contains(QString::fromUtf8("словар")) || tl.contains(QLatin1String("bible"))
+                    || tl == QLatin1String("text"))
+                    return false;
+                if (nl.contains(QLatin1String("comment")) || nl.contains(QString::fromUtf8("коммент"))
+                    || nl.contains(QLatin1String("exposit")) || nl.contains(QString::fromUtf8("толкован"))
+                    || nl.contains(QLatin1String("dictionary")) || nl.contains(QString::fromUtf8("словар"))
+                    || nl.contains(QLatin1String("bible")) || nl.contains(QString::fromUtf8("библи")))
+                    return false;
+                if (kl == QLatin1String("map") || kl == QLatin1String("atlas"))
+                    return true;
+                if (tl.contains(QLatin1String("map")) || tl.contains(QLatin1String("atlas"))
+                    || tl.contains(QString::fromUtf8("карт")))
+                    return true;
+                // В названии ищем целое слово «карты/карта/атлас/map», а не подстроку «карт»
+                if (nl.contains(QRegularExpression(QStringLiteral("\\b(карт[аы]?|atlas|map)\\b"))))
+                    return true;
+                return false;
+            };
+
+            QHash<QString, QString> nameToPath;
+            QStringList allCategory;
+
+            for (const QString &root : roots) {
+                QDir dir(root);
+                if (!dir.exists())
+                    continue;
+                for (const QString &folder : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                    const QString path = dir.absoluteFilePath(folder);
+                    Module mod(path);
+                    if (!mod.isValid() || !isMapOrAtlas(mod))
+                        continue;
+                    const QString modName = mod.name();
+                    if (nameToPath.contains(modName))
+                        continue;
+                    nameToPath.insert(modName, path);
+                    allCategory.append(modName);
+                }
+            }
+            allCategory.sort(Qt::CaseInsensitive);
+
+            QSet<QString> wantLoad;
+            {
+                QSettings &st = appSettings();
+                const QString key = QStringLiteral("filter/maps/enabled");
+                if (!st.contains(key)) {
+                    for (const QString &n : allCategory)
+                        wantLoad.insert(n);
+                } else {
+                    for (const QString &n : st.value(key).toStringList()) {
+                        if (nameToPath.contains(n))
+                            wantLoad.insert(n);
+                    }
+                }
+            }
+
+            auto loadOne = [this, book, chapter, verse, nameToPath](const QString &modName) -> QString {
+                const QString path = nameToPath.value(modName);
+                if (path.isEmpty())
+                    return {};
+                Module mod(path);
+                if (!mod.isValid())
+                    return {};
+                const int bookId = mod.findBookIdMatching(m_module, book);
+                if (bookId >= 0) {
+                    QString txt = mod.getVerseText(bookId, chapter, verse);
+                    if (txt.trimmed().isEmpty())
+                        return {};
+                    return linkifyBibleRefs(txt);
+                }
+                // Fallback: модуль не привязан к библейским книгам (атласы-темы).
+                // Сканируем статьи на упоминание текущего отрывка (как Cited By в Логос).
+                QStringList all;
+                QStringList matched;
+                for (const auto &b : mod.books()) {
+                    QString t = mod.getVerseText(b.id, 1, 1);
+                    if (t.trimmed().isEmpty())
+                        continue;
+                    all.append(t);
+                    const int canonBook = m_module ? m_module->canonicalBookNumber(book) : book;
+                    if (textMentionsVerse(t, canonBook, chapter, verse))
+                        matched.append(t);
+                }
+                if (!matched.isEmpty())
+                    return linkifyBibleRefs(matched.join(QStringLiteral("<hr/>")));
+                if (!all.isEmpty())
+                    return linkifyBibleRefs(all.join(QStringLiteral("<hr/>")));
+                return {};
+            };
+
+            QVector<QPair<QString, QString>> sections;
+            for (const QString &modName : allCategory) {
+                if (!wantLoad.contains(modName))
+                    continue;
+                const QString html = loadOne(modName);
+                if (!html.isEmpty())
+                    sections.append(qMakePair(modName, html));
+            }
+
+            const QString title = QString::fromUtf8("%1 %2:%3 — карты и атласы")
+                                      .arg(bookName).arg(chapter).arg(verse);
+            const QString header = QStringLiteral(
+                "<div style='font-weight:700; font-size:1.05em; margin-bottom:0.5em'>%1</div>")
+                                       .arg(title.toHtmlEscaped());
+
+            if (!m_wordWindow) {
+                QWidget *top = window();
+                m_wordWindow = new WordInfoWindow(top);
+                m_wordWindow->setExternalAnchorHandler([this](const QUrl &url) {
+                    onAnchorClicked(url);
+                });
+                m_wordWindow->setOnClosed([this]() {
+                    if (m_lupaActiveVerse > 0)
+                        markActiveVerseSoft(m_lupaActiveVerse);
+                    else if (m_textView)
+                        m_textView->setExtraSelections({});
+                });
+            }
+            m_wordWindow->setFilterableContent(
+                title, header, sections, allCategory,
+                QString::fromUtf8("Фильтр — Карты и атласы"),
+                loadOne);
+            m_wordWindow->show();
+            m_wordWindow->raise();
+            m_wordWindow->activateWindow();
 }
 
 void BibleView::onAnchorClicked(const QUrl &url)
@@ -6604,6 +6977,32 @@ void BibleView::onAnchorClicked(const QUrl &url)
                 showParagraphAnalysis(b, c, vFrom, vTo > 0 ? vTo : vFrom);
         }
         return;
+    }
+
+    // Маркер карт: atlasact:book:chapter:verse → открывает «Карты и атласы»
+    {
+        const QString s = url.toString();
+        QString payload;
+        if (url.scheme().toLower() == QLatin1String("atlasact")) {
+            payload = s.mid(QStringLiteral("atlasact:").size());
+            if (payload.startsWith(QLatin1String("//")))
+                payload = payload.mid(2);
+        } else if (s.startsWith(QLatin1String("atlasact:"), Qt::CaseInsensitive)) {
+            payload = s.mid(9);
+        }
+        if (!payload.isEmpty()) {
+            payload.replace(QLatin1Char('/'), QLatin1Char(':'));
+            const QStringList parts = payload.split(QLatin1Char(':'), Qt::SkipEmptyParts);
+            if (parts.size() >= 3) {
+                const int book = parts.at(0).toInt();
+                const int chapter = parts.at(1).toInt();
+                const int verse = parts.at(2).toInt();
+                if (book > 0 && chapter > 0 && verse > 0) {
+                    showMapsForVerse(book, chapter, verse);
+                    return;
+                }
+            }
+        }
     }
 
     // Меню стиха (лупа): verseact:book:chapter:verse  или  vm://...

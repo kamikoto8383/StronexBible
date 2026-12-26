@@ -24,6 +24,8 @@
 #include <QUrlQuery>
 #include <QVector>
 #include <QDebug>
+#include <QImage>
+#include <QImageReader>
 
 #include <algorithm>
 
@@ -643,7 +645,9 @@ static QString detectModuleType(const IniData &ini)
         || name.contains(QStringLiteral("dict"))
         || name.contains(QString::fromUtf8("энциклоп"))
         || name.contains(QString::fromUtf8("симфон"))
-        || name.contains(QString::fromUtf8("справоч")))
+        || name.contains(QString::fromUtf8("справоч"))
+        || name.contains(QString::fromUtf8("атлас"))
+        || name.contains(QLatin1String("atlas")))
         return QStringLiteral("dictionary");
 
     const bool bibleFlag = ini.flag(QStringLiteral("bible"), true);
@@ -2595,6 +2599,19 @@ static QString previewFirstChapter(const QString &moduleRoot, const IniBook &boo
         .arg(lines.join(QLatin1Char('\n')));
 }
 
+/** BibleQuote-атлас: страницы-карты с картинками, а не стихи и не словарь .idx. */
+static bool isBibleQuoteAtlas(const IniData &ini)
+{
+    const QString name = (ini.get(QStringLiteral("biblename")) + QLatin1Char(' ')
+                          + ini.get(QStringLiteral("modulename"))).toLower();
+    return name.contains(QString::fromUtf8("атлас")) || name.contains(QLatin1String("atlas"));
+}
+
+static ConversionResult convertBibleQuoteAtlas(const QString &modulePath,
+                                               const QString &outputDir,
+                                               const ConversionResult &base,
+                                               const IniData &ini);
+
 ConversionResult Converter::analyze(const QString &bibleQuoteModulePath) const
 {
     ConversionResult result;
@@ -2610,6 +2627,18 @@ ConversionResult Converter::analyze(const QString &bibleQuoteModulePath) const
     }
 
     IniData ini = parseIni(iniPath);
+    if (isBibleQuoteAtlas(ini)) {
+        result.success = true;
+        result.detectedName = ini.get(QStringLiteral("biblename"));
+        if (result.detectedName.isEmpty())
+            result.detectedName = QFileInfo(bibleQuoteModulePath).fileName();
+        result.detectedType = QStringLiteral("dictionary");
+        result.booksExpected = ini.books.size();
+        result.message = QString::fromUtf8(
+            "Библейский атлас BibleQuote: страниц %1. Каждая страница станет картой/разделом "
+            "с картинками и подписями.").arg(ini.books.size());
+        return result;
+    }
     // Словарь BibleQuote опознаём по .idx до добора HTML-файлов: иначе его
     // единственный .htm принимается за библейскую книгу.
     const bool dictionaryModule = hasDictionaryIdxFiles(bibleQuoteModulePath);
@@ -3052,6 +3081,10 @@ ConversionResult Converter::convert(const QString &bibleQuoteModulePath, const Q
 
     const QString iniPath = findIniFile(bibleQuoteModulePath);
     IniData ini = parseIni(iniPath);
+    if (isBibleQuoteAtlas(ini)) {
+        QDir().mkpath(outputDir);
+        return convertBibleQuoteAtlas(bibleQuoteModulePath, outputDir, result, ini);
+    }
     const bool dictionaryModule = hasDictionaryIdxFiles(bibleQuoteModulePath);
     if (!dictionaryModule)
         completeBooksFromDirectory(bibleQuoteModulePath, ini);
@@ -3375,6 +3408,205 @@ static QString rewriteMyBibleDictionaryLinks(const QString &html)
     return out;
 }
 
+/** MyBible-атласы хранят картинки и карты в content_fragments, а в статьях
+ *  ставят метки <!-- INCLUDE(имя) -->.  Разворачиваем их в обычные <img> и
+ *  понятный список мест, чтобы карты и связи работали без JavaScript. */
+
+static QString myBibleExportFragmentImage(const QString &fragmentId, const QString &fragment,
+                                          const QString &outPath)
+{
+    const QString lowId = fragmentId.toLower();
+    if (lowId.contains(QLatin1String("marker")))
+        return {};
+    if (fragment.contains(QLatin1String("class=\"marker\""), Qt::CaseInsensitive)
+        || fragment.contains(QLatin1String("class='marker'"), Qt::CaseInsensitive))
+        return {};
+
+    static const QRegularExpression reData(
+        QStringLiteral("<img\\b[^>]*\\bsrc\\s*=\\s*[\"']\\s*data:image/([^;,\"']+);base64,\\s*([^\"']+)[\"']"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    const auto m = reData.match(fragment);
+    if (!m.hasMatch())
+        return {};
+
+    QString mime = m.captured(1).toLower().trimmed();
+    QString ext = QStringLiteral("bin");
+    if (mime == QLatin1String("jpeg") || mime == QLatin1String("jpg"))
+        ext = QStringLiteral("jpg");
+    else if (mime == QLatin1String("png"))
+        ext = QStringLiteral("png");
+    else if (mime == QLatin1String("gif"))
+        ext = QStringLiteral("gif");
+    else if (mime == QLatin1String("webp"))
+        ext = QStringLiteral("webp");
+    else if (mime == QLatin1String("svg+xml") || mime == QLatin1String("svg"))
+        ext = QStringLiteral("svg");
+    else if (mime == QLatin1String("bmp"))
+        ext = QStringLiteral("bmp");
+
+    QString base = QFileInfo(fragmentId).fileName().trimmed();
+    base.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|\\s]+")), QStringLiteral("_"));
+    if (base.isEmpty())
+        base = QStringLiteral("image");
+    if (QFileInfo(base).suffix().isEmpty())
+        base += QLatin1Char('.') + ext;
+
+    QString b64 = m.captured(2);
+    b64.remove(QRegularExpression(QStringLiteral("\\s+")));
+    const QByteArray bytes = QByteArray::fromBase64(b64.toLatin1());
+    if (bytes.isEmpty())
+        return {};
+
+    const QString imagesDir = outPath + QStringLiteral("/images");
+    QDir().mkpath(imagesDir);
+    const QString filePath = imagesDir + QLatin1Char('/') + base;
+    {
+        QFile f(filePath);
+        if (!f.open(QIODevice::WriteOnly))
+            return {};
+        f.write(bytes);
+        f.close();
+    }
+
+    QString dims;
+    QImage img;
+    if (img.loadFromData(bytes) && img.width() > 0 && img.height() > 0) {
+        const int maxW = 680;
+        int w = img.width();
+        int h = img.height();
+        if (w > maxW) {
+            h = qMax(1, int(qint64(h) * maxW / w));
+            w = maxW;
+        }
+        dims = QStringLiteral(" width=\"%1\" height=\"%2\"").arg(w).arg(h);
+    }
+    return QStringLiteral("<img src=\"images/%1\"%2 />").arg(base.toHtmlEscaped(), dims);
+}
+
+static QString myBibleMapPlacesHtml(const QString &mapHtml)
+{
+    struct Place { QString title; QString href; };
+    QVector<Place> places;
+    QSet<QString> seen;
+
+    static const QRegularExpression reArea(
+        QStringLiteral("<area\\b([^>]*)>"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression reAttr(
+        QStringLiteral("\\b(title|id|href)\\s*=\\s*([\"'])(.*?)\\2"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+
+    auto it = reArea.globalMatch(mapHtml);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        const QString attrs = m.captured(1);
+        QString title, id, href;
+        auto ai = reAttr.globalMatch(attrs);
+        while (ai.hasNext()) {
+            const auto am = ai.next();
+            const QString key = am.captured(1).toLower();
+            const QString val = decodeHtmlEntities(am.captured(3)).trimmed();
+            if (key == QLatin1String("title"))
+                title = val;
+            else if (key == QLatin1String("id"))
+                id = val;
+            else if (key == QLatin1String("href"))
+                href = val;
+        }
+        if (title.isEmpty())
+            title = id;
+        if (title.isEmpty())
+            continue;
+        if (href.isEmpty())
+            href = QStringLiteral("S:") + title;
+        const QString key = title + QChar(0x1F) + href;
+        if (seen.contains(key))
+            continue;
+        seen.insert(key);
+        places.append({title, href});
+    }
+    if (places.isEmpty())
+        return {};
+
+    std::sort(places.begin(), places.end(), [](const Place &a, const Place &b) {
+        return a.title.localeAwareCompare(b.title) < 0;
+    });
+
+    QStringList links;
+    links.reserve(places.size());
+    for (const Place &pl : places) {
+        links << QStringLiteral("<a href=\"%1\">%2</a>")
+                     .arg(pl.href.toHtmlEscaped(), pl.title.toHtmlEscaped());
+    }
+    return QStringLiteral(
+               "<div style=\"margin:8px 0 12px 0;padding:6px 10px;"
+               "border-left:3px solid #b08a52;background-color:#f7eedb;"
+               "font-size:0.92em;line-height:1.55em;\">"
+               "<b>Места на карте:</b> %1</div>")
+        .arg(links.join(QStringLiteral(" · ")));
+}
+
+static QString myBibleExpandAtlasIncludes(
+    const QString &sourceHtml,
+    const QHash<QString, QString> &fragments,
+    const QHash<QString, QString> &mapPages,
+    const QString &topic,
+    const QString &outPath,
+    QHash<QString, QString> &imageHtmlCache)
+{
+    if (!sourceHtml.contains(QLatin1String("INCLUDE("), Qt::CaseInsensitive))
+        return sourceHtml;
+
+    static const QRegularExpression reInclude(
+        QStringLiteral("<!--\\s*INCLUDE\\(\\s*([^)]+?)\\s*\\)\\s*-->"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    QString out;
+    int pos = 0;
+    auto it = reInclude.globalMatch(sourceHtml);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        out += sourceHtml.mid(pos, int(m.capturedStart()) - pos);
+        const QString id = m.captured(1).trimmed();
+        const QString frag = fragments.value(id);
+        const QString lowId = id.toLower();
+        if (!frag.isEmpty()
+            && !lowId.contains(QLatin1String("script"))
+            && !lowId.contains(QLatin1String("style"))
+            && !lowId.contains(QLatin1String("full_image"))) {
+            const QString fragTrim = frag.trimmed();
+            if (fragTrim.startsWith(QLatin1String("<map"), Qt::CaseInsensitive)
+                || fragTrim.contains(QLatin1String("<map "), Qt::CaseInsensitive)) {
+                // Список мест показываем на странице самой карты; в статье
+                // о месте оставляем только картинку, как задумано автором.
+                if (mapPages.value(id) == topic)
+                    out += myBibleMapPlacesHtml(frag);
+            } else if (frag.contains(QLatin1String("data:image"), Qt::CaseInsensitive)) {
+                if (!imageHtmlCache.contains(id))
+                    imageHtmlCache.insert(id, myBibleExportFragmentImage(id, frag, outPath));
+                out += imageHtmlCache.value(id);
+                // Страница карты в MyBible содержит только картинку, а <map>
+                // с местами лежит отдельным фрагментом «<имя карты>-map».
+                // Для такой страницы показываем список мест под картой.
+                const QString stem = QFileInfo(id).completeBaseName();
+                const QString mapId = stem + QStringLiteral("-map");
+                if (mapPages.value(mapId) == topic && fragments.contains(mapId))
+                    out += myBibleMapPlacesHtml(fragments.value(mapId));
+            } else if (!fragTrim.startsWith(QLatin1String("<script"), Qt::CaseInsensitive)
+                       && !fragTrim.startsWith(QLatin1String("<style"), Qt::CaseInsensitive)
+                       && !lowId.contains(QLatin1String("marker"))) {
+                out += frag;
+            }
+        }
+        pos = int(m.capturedEnd());
+    }
+    out += sourceHtml.mid(pos);
+    static const QRegularExpression reLeft(
+        QStringLiteral("<!--\\s*INCLUDE\\([^)]*\\)\\s*-->"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    out.remove(reLeft);
+    return out;
+}
+
 /** Приводит HTML статьи MyBible к безопасному виду, сохраняя оформление и ссылки. */
 static QString renderMyBibleDictionaryHtml(QString html)
 {
@@ -3451,16 +3683,49 @@ static QString renderMyBibleDictionaryHtml(QString html)
     html.replace(reEventAttr, QString());
     html.replace(reJsHref, QStringLiteral("href=\"#\""));
 
-    static const QRegularExpression reImg(
-        QStringLiteral("<img\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
-    html.replace(reImg, QString());
+    // Картинки атласов/иллюстраций: сохраняем только локальные images/...,
+    // остальные (реклама, трекеры, data:) убираем.
+    {
+        static const QRegularExpression reImg(
+            QStringLiteral("<img\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression reSrc(
+            QStringLiteral("\\bsrc\\s*=\\s*([\"'])(.*?)\\1"),
+            QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+        static const QRegularExpression reAttrVal(
+            QStringLiteral("\\b(width|height|alt)\\s*=\\s*([\"'])(.*?)\\2"),
+            QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+        QString out;
+        int pos = 0;
+        auto it = reImg.globalMatch(html);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            out += html.mid(pos, int(m.capturedStart()) - pos);
+            const QString tag = m.captured(0);
+            const auto sm = reSrc.match(tag);
+            const QString src = sm.hasMatch() ? sm.captured(2).trimmed() : QString();
+            if (src.startsWith(QLatin1String("images/"), Qt::CaseInsensitive)) {
+                QString clean = QStringLiteral("<img src=\"%1\"").arg(src.toHtmlEscaped());
+                auto ai = reAttrVal.globalMatch(tag);
+                while (ai.hasNext()) {
+                    const auto am = ai.next();
+                    clean += QStringLiteral(" %1=\"%2\"")
+                                 .arg(am.captured(1).toLower(), am.captured(3).toHtmlEscaped());
+                }
+                clean += QStringLiteral(" />");
+                out += clean;
+            }
+            pos = int(m.capturedEnd());
+        }
+        out += html.mid(pos);
+        html = out;
+    }
 
     static const QRegularExpression reWrapper(
         QStringLiteral("</?(?:html|body)\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
     html.replace(reWrapper, QString());
 
     static const QRegularExpression reOther(
-        QStringLiteral("<(?!/?(?:a|b|i|u|s|strike|sup|sub|br|p|div|span|ul|ol|li|"
+        QStringLiteral("<(?!/?(?:a|b|i|u|s|strike|sup|sub|br|p|div|span|ul|ol|li|img|"
                        "table|thead|tbody|tfoot|tr|td|th|hr|center|blockquote)\\b)[^>]*>"),
         QRegularExpression::CaseInsensitiveOption);
     html.replace(reOther, QString());
@@ -3471,6 +3736,227 @@ static QString renderMyBibleDictionaryHtml(QString html)
 
     html.replace(QChar(0x00A0), QLatin1Char(' '));
     return html.trimmed();
+}
+
+/** Готовит HTML страницы BibleQuote-атласа: копирует картинки в модуль
+ *  и заменяет ссылки на них на локальные images/... */
+static QString prepareBibleQuoteAtlasHtml(QString html, const QString &modulePath,
+                                          const QString &outPath, int &imagesCopied)
+{
+    static const QRegularExpression reImg(
+        QStringLiteral("<img\\b[^>]*>"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression reSrc(
+        QStringLiteral("\\bsrc\\s*=\\s*([\"'])(.*?)\\1"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+
+    const QString imagesDir = outPath + QStringLiteral("/images");
+    QDir().mkpath(imagesDir);
+    QSet<QString> copiedNames;
+
+    QString out;
+    int pos = 0;
+    auto it = reImg.globalMatch(html);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        out += html.mid(pos, int(m.capturedStart()) - pos);
+        const QString tag = m.captured(0);
+        const auto sm = reSrc.match(tag);
+        QString src = sm.hasMatch() ? decodeHtmlEntities(sm.captured(2)).trimmed() : QString();
+        if (!src.isEmpty() && !src.startsWith(QLatin1String("data:"), Qt::CaseInsensitive)
+            && !src.startsWith(QLatin1String("http"), Qt::CaseInsensitive)) {
+            src.replace(QLatin1Char('\\\\'), QLatin1Char('/'));
+            const QString abs = QDir(modulePath).absoluteFilePath(src);
+            QFileInfo sfi(abs);
+            if (sfi.exists() && sfi.isFile()) {
+                QString base = sfi.fileName();
+                base.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|\\s]+")), QStringLiteral("_"));
+                if (base.isEmpty())
+                    base = QStringLiteral("image");
+                const QString target = imagesDir + QLatin1Char('/') + base;
+                if (!copiedNames.contains(base)) {
+                    if (QFile::exists(target))
+                        QFile::remove(target);
+                    if (QFile::copy(abs, target)) {
+                        ++imagesCopied;
+                        copiedNames.insert(base);
+                    }
+                }
+                QString dims;
+                QImageReader reader(target);
+                const QSize sz = reader.size();
+                if (sz.isValid() && sz.width() > 0 && sz.height() > 0) {
+                    int w = sz.width();
+                    int h = sz.height();
+                    const int maxW = 680;
+                    if (w > maxW) {
+                        h = qMax(1, int(qint64(h) * maxW / w));
+                        w = maxW;
+                    }
+                    dims = QStringLiteral(" width=\"%1\" height=\"%2\"").arg(w).arg(h);
+                }
+                out += QStringLiteral("<img src=\"images/%1\"%2 />")
+                           .arg(base.toHtmlEscaped(), dims);
+            }
+        }
+        pos = int(m.capturedEnd());
+    }
+    out += html.mid(pos);
+    return out;
+}
+
+static ConversionResult convertBibleQuoteAtlas(const QString &modulePath,
+                                               const QString &outputDir,
+                                               const ConversionResult &base,
+                                               const IniData &ini)
+{
+    ConversionResult r = base;
+    const QString dbPath = outputDir + QStringLiteral("/data.sqlite");
+    QFile::remove(dbPath);
+    QFile::remove(dbPath + QStringLiteral("-wal"));
+    QFile::remove(dbPath + QStringLiteral("-shm"));
+    QDir().mkpath(outputDir + QStringLiteral("/images"));
+
+    const QString connName = QStringLiteral("bq_atlas_") + QUuid::createUuid().toString(QUuid::Id128);
+    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+    db.setDatabaseName(dbPath);
+    if (!db.open()) {
+        r.success = false;
+        r.message = QString::fromUtf8("Не удалось создать базу модуля атласа.");
+        QSqlDatabase::removeDatabase(connName);
+        return r;
+    }
+    QSqlQuery q(db);
+    q.exec(QStringLiteral("CREATE TABLE books (id INTEGER PRIMARY KEY, short_name TEXT, full_name TEXT, chapters INTEGER)"));
+    q.exec(QStringLiteral("CREATE TABLE verses (book INTEGER, chapter INTEGER, verse INTEGER, text TEXT, PRIMARY KEY(book, chapter, verse))"));
+    q.exec(QStringLiteral("CREATE INDEX idx_verses_book_chapter ON verses(book, chapter)"));
+    q.exec(QStringLiteral("CREATE TABLE dictionary (topic TEXT PRIMARY KEY COLLATE NOCASE, definition TEXT, raw_definition TEXT, short_definition TEXT, lexeme TEXT, transliteration TEXT, pronunciation TEXT)"));
+    q.exec(QStringLiteral("CREATE INDEX idx_dict_topic ON dictionary(topic)"));
+    q.exec(QStringLiteral("CREATE TABLE dictionary_forms (form TEXT COLLATE NOCASE, form_norm TEXT, topic TEXT)"));
+    q.exec(QStringLiteral("CREATE INDEX idx_dict_form ON dictionary_forms(form)"));
+
+    const QString encodingHint = ini.get(QStringLiteral("defaultencoding"));
+    QSqlQuery ib(db), iv(db), id(db);
+    ib.prepare(QStringLiteral("INSERT INTO books (id, short_name, full_name, chapters) VALUES (?, ?, ?, 1)"));
+    iv.prepare(QStringLiteral("INSERT INTO verses (book, chapter, verse, text) VALUES (?, 1, 1, ?)"));
+    id.prepare(QStringLiteral("INSERT OR REPLACE INTO dictionary(topic, definition, raw_definition, short_definition, lexeme, transliteration, pronunciation) VALUES (?, ?, ?, '', '', '', '')"));
+
+    int pages = 0, images = 0;
+    QSet<QString> usedTopics;
+    QStringList topics;
+    db.transaction();
+    for (int i = 0; i < ini.books.size(); ++i) {
+        const IniBook &book = ini.books[i];
+        const QString htmlPath = locateBookFile(modulePath, book.pathName);
+        if (htmlPath.isEmpty())
+            continue;
+        QFile f(htmlPath);
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        QString html = decodeBytesWithHint(f.readAll(), encodingHint);
+        f.close();
+
+        // Убираем дубли заголовка статьи: в исходных страницах атласа часто
+        // встречаются <h1>/<h2> с тем же текстом, что и название статьи.
+        // Конвертер иначе оставляет их текст, и заголовок повторяется.
+        QString baseTopic = book.fullName.trimmed();
+        if (baseTopic.isEmpty())
+            baseTopic = QFileInfo(book.pathName).completeBaseName();
+        {
+            static const QRegularExpression reH(
+                QStringLiteral("<h([12])\\b[^>]*>(.*?)</h\\1\\s*>"),
+                QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+            QString out;
+            int pos = 0;
+            auto it = reH.globalMatch(html);
+            while (it.hasNext()) {
+                const auto m = it.next();
+                out += html.mid(pos, int(m.capturedStart()) - pos);
+                QString inner = m.captured(2);
+                inner.remove(QRegularExpression(QStringLiteral("<[^>]+>")));
+                if (inner.trimmed().compare(baseTopic, Qt::CaseInsensitive) != 0)
+                    out += m.captured(0);
+                pos = int(m.capturedEnd());
+            }
+            out += html.mid(pos);
+            html = out;
+        }
+
+        const int beforeImgs = images;
+        html = prepareBibleQuoteAtlasHtml(html, modulePath, outputDir, images);
+        Q_UNUSED(beforeImgs);
+        html = renderMyBibleDictionaryHtml(html);
+        if (html.trimmed().isEmpty())
+            continue;
+
+        QString topic = baseTopic;
+        if (usedTopics.contains(topic.toLower())) {
+            const QString suffix = QFileInfo(book.pathName).completeBaseName();
+            topic = QStringLiteral("%1 (%2)").arg(topic, suffix);
+        }
+        usedTopics.insert(topic.toLower());
+
+        const int bookId = pages + 1;
+        const QString shortName = book.shortName.trimmed().isEmpty()
+                                      ? QStringLiteral("Карта %1").arg(bookId)
+                                      : book.shortName.trimmed();
+        ib.addBindValue(bookId);
+        ib.addBindValue(shortName);
+        ib.addBindValue(topic);
+        ib.exec();
+
+        const QString entry = QStringLiteral(
+            "<div class=\"dict-entry\" style=\"margin:0 0 1.1em 0;\">"
+            "<div style=\"font-weight:700;font-size:1.15em;color:#2c1810;margin-bottom:4px;\">%1</div>%2</div>")
+            .arg(topic.toHtmlEscaped(), html);
+        iv.addBindValue(bookId);
+        iv.addBindValue(entry);
+        iv.exec();
+
+        id.addBindValue(topic);
+        id.addBindValue(html);
+        id.addBindValue(entry);
+        id.exec();
+
+        topics << topic;
+        ++pages;
+    }
+    db.commit();
+    db.close();
+    QSqlDatabase::removeDatabase(connName);
+
+    QJsonObject meta;
+    meta[QStringLiteral("name")] = r.detectedName;
+    meta[QStringLiteral("description")] = ini.get(QStringLiteral("copyright"),
+                                                  QString::fromUtf8("Сконвертировано из BibleQuote"));
+    meta[QStringLiteral("type")] = QStringLiteral("dictionary");
+    meta[QStringLiteral("kind")] = QStringLiteral("atlas");
+    meta[QStringLiteral("language")] = ini.get(QStringLiteral("language"), QStringLiteral("ru"));
+    meta[QStringLiteral("version")] = QStringLiteral("1.0");
+    meta[QStringLiteral("source")] = QStringLiteral("biblequote");
+    meta[QStringLiteral("short_name")] = ini.get(QStringLiteral("bibleshortname"));
+    meta[QStringLiteral("books_expected")] = ini.books.size();
+    meta[QStringLiteral("books_converted")] = pages;
+    meta[QStringLiteral("verses_converted")] = pages;
+    QJsonArray arr;
+    for (const QString &t : topics) arr.append(t);
+    meta[QStringLiteral("book_names")] = arr;
+    QFile mf(outputDir + QStringLiteral("/module.json"));
+    if (mf.open(QIODevice::WriteOnly)) {
+        mf.write(QJsonDocument(meta).toJson(QJsonDocument::Indented));
+        mf.close();
+    }
+
+    r.success = pages > 0;
+    r.outputPath = outputDir;
+    r.detectedType = QStringLiteral("dictionary");
+    r.booksExpected = ini.books.size();
+    r.booksConverted = pages;
+    r.versesConverted = pages;
+    r.message = pages > 0
+        ? QString::fromUtf8("BibleQuote (атлас): страниц %1, изображений %2.").arg(pages).arg(images)
+        : QString::fromUtf8("В атласе BibleQuote не найдено страниц с текстом или картами.");
+    return r;
 }
 
 static QString myBiblePlainText(QString html)
@@ -3653,6 +4139,11 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
         const QJsonObject ex = moduleMeta(dir);
         const QString exName = ex.value(QStringLiteral("name")).toString();
         const QString exType = ex.value(QStringLiteral("type")).toString().toLower();
+        // Разные исходные файлы с одинаковым описанием (например, три
+        // «Библейские карты») не должны затирать друг друга.
+        const QString exSource = ex.value(QStringLiteral("source_file")).toString();
+        if (!exSource.isEmpty() && exSource != fi.fileName())
+            return false;
         return exName == modName
                && (exType == anticipatedType
                    || (anticipatedType == QLatin1String("footnotes")
@@ -3712,6 +4203,8 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
     QString outType = QStringLiteral("bible");
     bool outIsStrong = false;
     bool outIsSymphony = false;
+    bool outIsAtlas = false;
+    bool outIsMap = false;
 
     // ========== BIBLE ==========
     if (kind == Bible) {
@@ -3980,6 +4473,28 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
             QString translit;
             QString pron;
         };
+        QHash<QString, QString> atlasFragments;
+        if (myBibleHasTable(db, QStringLiteral("content_fragments"))) {
+            QSqlQuery fq(db);
+            if (fq.exec(QStringLiteral("SELECT id, fragment FROM content_fragments"))) {
+                while (fq.next()) {
+                    const QString id = fq.value(0).toString();
+                    const QString frag = fq.value(1).toString();
+                    if (!id.isEmpty())
+                        atlasFragments.insert(id, frag);
+                }
+            }
+        }
+        QHash<QString, QString> atlasMapPages;
+        if (myBibleHasTable(db, QStringLiteral("maps"))) {
+            QSqlQuery mq(db);
+            if (mq.exec(QStringLiteral("SELECT id, page_id FROM maps"))) {
+                while (mq.next())
+                    atlasMapPages.insert(mq.value(0).toString(), mq.value(1).toString());
+            }
+        }
+        QHash<QString, QString> atlasImageCache;
+
         QVector<DictRow> rows;
         {
             QSqlQuery q(db);
@@ -4005,7 +4520,13 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
                 if (iPron >= 0) row.pron = q.value(iPron).toString();
                 if (row.topic.isEmpty())
                     continue;
-                row.rendered = renderMyBibleDictionaryHtml(row.raw);
+                QString prepared = row.raw;
+                if (!atlasFragments.isEmpty()) {
+                    prepared = myBibleExpandAtlasIncludes(
+                        prepared, atlasFragments, atlasMapPages, row.topic,
+                        outPath, atlasImageCache);
+                }
+                row.rendered = renderMyBibleDictionaryHtml(prepared);
                 rows.append(row);
             }
         }
@@ -4038,6 +4559,12 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
             || modName.contains(QString::fromUtf8("симфон"), Qt::CaseInsensitive)
             || modName.contains(QLatin1String("symphony"), Qt::CaseInsensitive)
             || modName.contains(QString::fromUtf8("конкорданс"), Qt::CaseInsensitive);
+        // Карты и атласы MyBible: определяем по названию и типу info.
+        const bool nameHasAtlas = modName.contains(QString::fromUtf8("атлас"), Qt::CaseInsensitive)
+            || modName.contains(QLatin1String("atlas"), Qt::CaseInsensitive);
+        const bool typeHasAtlas = infoTypeLower.contains(QLatin1String("atlas"));
+        outIsAtlas = nameHasAtlas;
+        outIsMap = !outIsAtlas && typeHasAtlas;
 
         // Однокоренные: group_id → номера
         QHash<QString, QString> topicGroup;
@@ -4115,6 +4642,13 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
         copyMyBibleTable(db, out, QStringLiteral("stems"),
                          QStringLiteral("CREATE TABLE stems(code NUMERIC, text TEXT)"),
                          {QStringLiteral("code"), QStringLiteral("text")});
+        // Данные карт атласа: пригодятся для просмотра и переходов «место ↔ стих».
+        copyMyBibleTable(db, out, QStringLiteral("maps"),
+                         QStringLiteral("CREATE TABLE maps(id TEXT, page_id TEXT, html TEXT)"),
+                         {QStringLiteral("id"), QStringLiteral("page_id"), QStringLiteral("html")});
+        copyMyBibleTable(db, out, QStringLiteral("areas"),
+                         QStringLiteral("CREATE TABLE areas(id TEXT, map_id TEXT, html TEXT)"),
+                         {QStringLiteral("id"), QStringLiteral("map_id"), QStringLiteral("html")});
 
         QSqlQuery createDict(out);
         createDict.exec(QStringLiteral(
@@ -4139,6 +4673,9 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
         };
         QMap<QString, OutBook> books;
         QHash<QString, int> letterCounter;
+        // В атласах статьи тяжёлые (карты, иллюстрации), поэтому кладём
+        // в главу меньше статей — окно открывается быстро.
+        const int entriesPerChapter = atlasFragments.isEmpty() ? 100 : 5;
 
         for (const DictRow &row : rows) {
             QString bookKey;
@@ -4159,7 +4696,7 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
                 bookKey = QStringLiteral("2abbr");
                 const int idx = letterCounter.value(QStringLiteral("⁂"));
                 letterCounter.insert(QStringLiteral("⁂"), idx + 1);
-                chapter = idx / 100 + 1;
+                chapter = idx / entriesPerChapter + 1;
             } else {
                 QString letter = row.topic.left(1).toUpper();
                 if (letter.isEmpty())
@@ -4168,7 +4705,7 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
                     letter = QStringLiteral("0–9");
                 const int idx = letterCounter.value(letter);
                 letterCounter.insert(letter, idx + 1);
-                chapter = idx / 100 + 1;
+                chapter = idx / entriesPerChapter + 1;
                 bookLabel = letter;
                 bookKey = QStringLiteral("1") + letter;
             }
@@ -4525,9 +5062,12 @@ ConversionResult Converter::convertMyBible(const QString &sqliteFilePath, const 
     meta.insert(QStringLiteral("type"), outType);
     meta.insert(QStringLiteral("language"), lang);
     meta.insert(QStringLiteral("source"), QStringLiteral("mybible"));
+    meta.insert(QStringLiteral("source_file"), fi.fileName());
     meta.insert(QStringLiteral("kind"),
                 outType == QLatin1String("dictionary")
-                    ? (outIsStrong ? QStringLiteral("strong_lexicon")
+                    ? (outIsAtlas ? QStringLiteral("atlas")
+                       : outIsMap ? QStringLiteral("map")
+                       : outIsStrong ? QStringLiteral("strong_lexicon")
                        : outIsSymphony ? QStringLiteral("symphony")
                                        : QStringLiteral("dictionary"))
                     : outType);

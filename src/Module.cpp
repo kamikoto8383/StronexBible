@@ -516,6 +516,10 @@ ModuleCategory Module::category() const
     const bool nameFootnote =
         inName(QString::fromUtf8("сноск")) || inName(QLatin1String("footnote"))
         || inName(QString::fromUtf8("аппарат")) || inName(QString::fromUtf8("критическ"));
+    const bool nameAtlas =
+        inName(QString::fromUtf8("атлас")) || inName(QLatin1String("atlas"));
+    const bool nameMap =
+        inName(QString::fromUtf8("карт")) || inName(QLatin1String("map"));
 
     // Название явно относится к переводу Писания, а не к справочнику.
     // Номера Стронга и морфология в названии перевод не меняют категорию.
@@ -573,6 +577,10 @@ ModuleCategory Module::category() const
             || type == QLatin1String("strong") || inType(QLatin1String("strong"))
             || inType(QString::fromUtf8("стронг")))
             return CatStrong;
+        if (nameAtlas || inKind(QLatin1String("atlas")))
+            return CatAtlas;
+        if (nameMap || inKind(QLatin1String("map")))
+            return CatMap;
         return CatDict;
     }
 
@@ -617,6 +625,10 @@ ModuleCategory Module::category() const
         return CatInterlinear;
     if (nameFootnote)
         return CatFootnotes;
+    if (nameAtlas)
+        return CatAtlas;
+    if (nameMap)
+        return CatMap;
     if (nameDictionary)
         return CatDict;
     if (nameExposition)
@@ -640,7 +652,7 @@ bool Module::isDictionary() const
         return false;
     const ModuleCategory cat = category();
     return cat == CatDict || cat == CatStrong || cat == CatSymphony
-        || cat == CatEncyclopedia;
+        || cat == CatEncyclopedia || cat == CatMap || cat == CatAtlas;
 }
 
 bool Module::isCommentary() const
@@ -691,6 +703,10 @@ QStringList Module::bookNames() const
     return names;
 }
 
+static QString sanitizeDictionaryHtml(QString html);
+static QString localizeDictionaryImages(QString html, const QString &moduleDir);
+static QString flattenDictionaryDivs(QString html);
+
 QString Module::getVerseText(int book, int chapter, int verse) const
 {
     if (!openDatabase())
@@ -734,10 +750,16 @@ QString Module::getVerseText(int book, int chapter, int verse) const
                 result += ranges.value(0).toString();
             }
         }
+        }
+
+    // Словари/атласы: локализуем images/... в file:// пути, чтобы QTextBrowser показал карты.
+    if (isDictionary() && !result.trimmed().isEmpty()) {
+        result = sanitizeDictionaryHtml(result);
+        result = localizeDictionaryImages(result, m_path);
+        result = flattenDictionaryDivs(result);
     }
     return result;
 }
-
 
 
 static QString greekLexiconPath()
@@ -1845,6 +1867,73 @@ static QString rewriteDictionaryLinks(const QString &html)
     return out;
 }
 
+/** Оставляет в статье только локальные картинки модуля (images/...).
+ *  data:, http:, трекеры и прочее отбрасываем. */
+static QString filterDictionaryImages(QString html)
+{
+    static const QRegularExpression reImg(
+        QStringLiteral("<img\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression reSrc(
+        QStringLiteral("\\bsrc\\s*=\\s*([\"'])(.*?)\\1"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression reAttrVal(
+        QStringLiteral("\\b(width|height|alt)\\s*=\\s*([\"'])(.*?)\\2"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+
+    QString out;
+    int pos = 0;
+    auto it = reImg.globalMatch(html);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        out += html.mid(pos, int(m.capturedStart()) - pos);
+        const QString tag = m.captured(0);
+        const auto sm = reSrc.match(tag);
+        const QString src = sm.hasMatch() ? sm.captured(2).trimmed() : QString();
+        if (src.startsWith(QLatin1String("images/"), Qt::CaseInsensitive)
+            || src.startsWith(QLatin1String("file://"), Qt::CaseInsensitive)) {
+            QString clean = QStringLiteral("<img src=\"%1\"").arg(src.toHtmlEscaped());
+            auto ai = reAttrVal.globalMatch(tag);
+            while (ai.hasNext()) {
+                const auto am = ai.next();
+                clean += QStringLiteral(" %1=\"%2\"")
+                             .arg(am.captured(1).toLower(), am.captured(3).toHtmlEscaped());
+            }
+            clean += QStringLiteral(" />");
+            out += clean;
+        }
+        pos = int(m.capturedEnd());
+    }
+    out += html.mid(pos);
+    return out;
+}
+
+/** Превращает относительные src="images/..." в file:// пути папки модуля,
+ *  чтобы QTextBrowser мог показать карту или иллюстрацию. */
+static QString localizeDictionaryImages(QString html, const QString &moduleDir)
+{
+    if (moduleDir.isEmpty() || !html.contains(QLatin1String("images/"), Qt::CaseInsensitive))
+        return html;
+    static const QRegularExpression reSrc(
+        QStringLiteral("\\bsrc\\s*=\\s*([\"'])(images/[^\"']+)\\1"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    QString out;
+    int pos = 0;
+    auto it = reSrc.globalMatch(html);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        out += html.mid(pos, int(m.capturedStart()) - pos);
+        const QString rel = QUrl::fromPercentEncoding(m.captured(2).toUtf8());
+        const QString abs = QDir(moduleDir).absoluteFilePath(rel);
+        const QString url = QUrl::fromLocalFile(QDir::cleanPath(abs))
+                                .toString(QUrl::FullyEncoded)
+                                .toHtmlEscaped();
+        out += QStringLiteral("src=\"%1\"").arg(url);
+        pos = int(m.capturedEnd());
+    }
+    out += html.mid(pos);
+    return out;
+}
+
 /** Санитайзер статей словарей: сохраняет оформление, списки, таблицы и ссылки. */
 static QString sanitizeDictionaryHtml(QString html)
 {
@@ -1934,9 +2023,7 @@ static QString sanitizeDictionaryHtml(QString html)
     html.replace(reEventAttr, QString());
     html.replace(reJsHref, QStringLiteral("href=\"#\""));
 
-    static const QRegularExpression reImg(
-        QStringLiteral("<img\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
-    html.replace(reImg, QString());
+    html = filterDictionaryImages(html);
 
     // Плавающие блоки MyBible в QTextBrowser дают огромные пустые промежутки.
     // Убираем float и лишнюю обёртку <p>, чтобы текст шёл плотно и аккуратно.
@@ -2015,7 +2102,7 @@ static QString sanitizeDictionaryHtml(QString html)
 
     // Разрешённые теги (оформление статей)
     static const QRegularExpression reOther(
-        QStringLiteral("<(?!/?(?:a|b|i|u|s|strike|sup|sub|br|p|div|span|ul|ol|li|"
+        QStringLiteral("<(?!/?(?:a|b|i|u|s|strike|sup|sub|br|p|div|span|ul|ol|li|img|"
                        "table|thead|tbody|tfoot|tr|td|th|hr|center|blockquote)\\b)[^>]*>"),
         QRegularExpression::CaseInsensitiveOption);
     html.replace(reOther, QString());
@@ -2119,7 +2206,9 @@ QString Module::getChapterText(int book, int chapter, const QString &highlightQu
             QString article = query.value(1).toString();
             if (article.trimmed().isEmpty())
                 continue;
-            article = flattenDictionaryDivs(sanitizeDictionaryHtml(article));
+            article = sanitizeDictionaryHtml(article);
+            article = localizeDictionaryImages(article, m_path);
+            article = flattenDictionaryDivs(article);
             out += QStringLiteral("<div id='v%1' style='margin:0 0 1.1em 0;'>%2</div>")
                        .arg(v).arg(article);
         }
@@ -2252,7 +2341,11 @@ QString result;
                 || nameLow.contains(QLatin1String("interlinear"))
                 || nameLow.contains(QLatin1String("interlin"));
 
-            if (forceInterlinear || looksLikePlainInterlinear(stripped))
+            // Автоопределение подстрочника нельзя применять к толкованиям,
+            // словарям и сноскам: там латинские «I», «A», цифры и скобки —
+            // обычный текст, а не греческие/еврейские слова. Иначе ссылки
+            // и пунктуация становятся мелкими серыми вставками.
+            if (forceInterlinear || (!isCommentary && looksLikePlainInterlinear(stripped)))
                 text = annotateGreek(stripped);
             else if (working.contains(QLatin1Char('<')))
                 text = working;
@@ -4138,7 +4231,9 @@ QString Module::lookupInDictionaries(const QString &topicIn)
                                 shortDef = q2.value(1).toString();
                             }
                         }
-                        QString html = flattenDictionaryDivs(sanitizeDictionaryHtml(raw));
+                        QString html = sanitizeDictionaryHtml(raw);
+                        html = localizeDictionaryImages(html, cand.path);
+                        html = flattenDictionaryDivs(html);
                         if (!html.isEmpty() && !lexeme.isEmpty()) {
                             // Лексема уже есть в шапке — убираем её повтор в начале статьи
                             const int lx = html.indexOf(lexeme);
