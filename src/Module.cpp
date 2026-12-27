@@ -2482,10 +2482,6 @@ static QString formatDictionaryMedia(QString html)
             out += imgHtml;
             out += QStringLiteral("</p>");
             if (!caption.isEmpty()) {
-                if (!localPath.isEmpty()) {
-                    caption += QStringLiteral(
-                        " <span style=\"color:#9b8a74;font-size:0.92em;\">· открыть крупно</span>");
-                }
                 out += QStringLiteral(
                     "<p align=\"center\" style=\"margin:0 0 18px 0;line-height:1.35;"
                     "font-size:0.88em;color:#5a4a3a;\">%1</p>").arg(caption);
