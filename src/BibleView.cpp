@@ -8930,7 +8930,14 @@ void BibleView::showWordInfo(const QString &html, bool replaceCurrent)
             QStringLiteral("class='dict-strong'>([^<]+)<"));
         auto mb = reBadge.match(htmlOut);
         if (mb.hasMatch()) {
-            docTitle = QString::fromUtf8("Стронг %1").arg(mb.captured(1).trimmed());
+            const QString badge = mb.captured(1).trimmed();
+            // dict-strong используется и для номеров Стронга, и для тем словарных
+            // статей (места, слова). Озвучка и заголовок «Стронг …» нужны только
+            // для настоящих номеров Стронга (G/H + цифры).
+            static const QRegularExpression reStrongNum(
+                QStringLiteral("^[GHgh]\\d+$"));
+            if (reStrongNum.match(badge).hasMatch())
+                docTitle = QString::fromUtf8("Стронг %1").arg(badge);
         } else {
             static const QRegularExpression reLemma(
                 QStringLiteral("class='dict-lemma'>([^<]+)<"));
@@ -8945,6 +8952,9 @@ void BibleView::showWordInfo(const QString &html, bool replaceCurrent)
         const QString strongNum = docTitle.mid(QString::fromUtf8("Стронг ").size()).trimmed();
         if (!strongNum.isEmpty())
             m_wordWindow->setAudioForStrong(strongNum);
+    } else if (m_wordWindow) {
+        // Для не-стронговых статей (места, словари) плеер не нужен.
+        m_wordWindow->setAudioFile(QString());
     }
     if (m_wordWindow->isVisible() || m_wordWindow->isNestedRequest()) {
         QString title = QString::fromUtf8("Справка");
