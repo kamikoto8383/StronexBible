@@ -4,7 +4,12 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <QSet>
 #include <QSqlDatabase>
+#include <QPointF>
+#include <QRectF>
+#include <QPolygonF>
+#include <QSize>
 
 struct Verse {
     int book = 0;
@@ -43,6 +48,32 @@ enum ModuleCategory {
     CatSymphony = 10,
     CatMap = 11,
     CatAtlas = 12
+};
+
+/** Метка места (или область) на отсканированной карте.
+ *  Координаты — в пикселях исходного изображения карты. */
+struct MapArea {
+    QString title;
+    QString topic;      // тема словаря (href "S:..."), для перехода к статье
+    QString shape;      // circle / rect / poly
+    QPointF center;
+    qreal radius = 0;   // для circle
+    QRectF rect;        // габариты метки/области
+    QPolygonF polygon;  // для poly
+
+    bool isCircle() const { return shape == QLatin1String("circle"); }
+};
+
+/** Сведения о карте из таблиц maps/areas модуля-атласа. */
+struct MapInfo {
+    QString mapId;
+    QString title;
+    QSize imageSize;
+    QVector<MapArea> areas;
+
+    bool isValid() const { return !mapId.isEmpty(); }
+    /** Найти метку по названию места (точное или однозначное сокращённое). */
+    const MapArea *findArea(const QString &name) const;
 };
 
 struct CrossRef {
@@ -85,6 +116,10 @@ public:
     QStringList bookNames() const;
 
     QString getVerseText(int book, int chapter, int verse) const;
+    // Номера непустых стихов главы (для маркеров карт/атласов).
+    QSet<int> verseNumbersInChapter(int book, int chapter) const;
+    // Сырой текст стиха из БД без HTML-обработки (для быстрого анализа).
+    QString rawVerseText(int book, int chapter, int verse) const;
     /** limit < 0 — без ограничения (для словарей передаётся 100). */
     QString getChapterText(int book, int chapter, const QString &highlightQuery = QString(),
                            int limit = -1, bool enableVerseMenu = false, bool highlightWholeWord = false,
@@ -129,6 +164,12 @@ public:
     /** Статья из установленных словарей/лексиконов по теме (G1247, H430, слово и т.п.).
      *  Собирает статьи из всех установленных словарей. */
     static QString lookupInDictionaries(const QString &topic);
+    /** Статьи о теме только из модулей карт и атласов (kind=map/atlas). */
+    static QString lookupInMaps(const QString &topic);
+    /** Статьи о теме из словарей и энциклопедий, без модулей карт и атласов. */
+    static QString lookupInDictionariesNoMaps(const QString &topic);
+    /** Метки и области карты по пути к её изображению (таблицы maps/areas модуля). */
+    static MapInfo mapInfoForImage(const QString &imagePath);
     /** Совпадения греческого слова / номера Стронга в комментариях и лингвистических ключах. */
     static QString lookupInCommentaries(const QString &word, const QString &strongNum = QString());
     /** Подобрать номер Стронга по форме слова / русской глоссе */

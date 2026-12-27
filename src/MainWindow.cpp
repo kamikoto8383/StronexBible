@@ -106,9 +106,10 @@ MainWindow::MainWindow(QWidget *parent)
         if (!mod && fallbackFirst && !m_moduleManager.modules().isEmpty())
             mod = m_moduleManager.moduleAt(0);
         if (mod) {
-            view->setModule(mod);
             int book = settings.value(keyPrefix + "/book", 0).toInt();
             int chapter = settings.value(keyPrefix + "/chapter", 1).toInt();
+            // Сразу переходим к сохранённой книге/главе — без лишней загрузки первой книги.
+            view->setModule(mod, book <= 0);
             if (book > 0)
                 view->goTo(book, qMax(1, chapter), 1);
         }

@@ -38,7 +38,7 @@ class BibleView : public QWidget
 public:
     explicit BibleView(QWidget *parent = nullptr);
 
-    void setModule(Module *module);
+    void setModule(Module *module, bool loadFirstChapter = true);
     Module *module() const { return m_module; }
     int currentBook() const { return m_currentBook; }
     int currentChapter() const { return m_currentChapter; }
@@ -139,10 +139,12 @@ private slots:
     void onAnchorClicked(const QUrl &url);
     void showVerseMenu(int book, int chapter, int verse);
     void showMapsForVerse(int book, int chapter, int verse);
+    void showPlaceInfo(int placeId);
     void onToggleStrongNums(bool on);
     void onToggleGreekText(bool on);
     void onToggleParagraphs(bool on);
     void onToggleLupa(bool on);
+    void onTogglePlaces(bool on);
     void showParagraphAnalysis(int book, int chapter, int vFrom, int vTo);
 
 private:
@@ -151,6 +153,9 @@ private:
     void reloadChapterPreservingScroll();
     void reloadChapterKeepingAnchor(int position, int yOffset);
     void updateFeatureButtons(bool strong, bool greek, bool paragraphs, bool lupa);
+    void applyPlacesLinkStyle(bool on);
+    int visibleVerseAtTop() const;
+    void syncVerseFromScroll();
     static QString highlightTerms(const QString &escapedText, const QString &query);
     void applyTextStyle();
     void refreshPanelChromeStyle();
@@ -172,6 +177,7 @@ private:
     bool m_showGreekText = true;
     bool m_showParagraphs = false;
     bool m_showLupa = false;
+    bool m_showPlaces = true;
     int m_lupaActiveVerse = 0; // стих с бледно-оранжевым фоном после лупы
     QString m_lastSearchQuery;
     bool m_searchWholeWord = false;
@@ -205,6 +211,7 @@ private:
     QPushButton *m_greekBtn = nullptr;
     QPushButton *m_paraBtn = nullptr;
     QPushButton *m_lupaBtn = nullptr;
+    QPushButton *m_globeBtn = nullptr;
     QPushButton *m_searchBtn = nullptr;
     QListWidget *m_historyList = nullptr;
     QLabel *m_fontLabel = nullptr;

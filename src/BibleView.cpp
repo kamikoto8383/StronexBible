@@ -1,4 +1,7 @@
 #include <QUrl>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
 #include <QPixmap>
 #include <QIcon>
 #include <QImage>
@@ -56,6 +59,14 @@
 #include <QPropertyAnimation>
 #include <QAbstractAnimation>
 #include <QGraphicsOpacityEffect>
+#include <QGraphicsView>
+#include <QGraphicsScene>
+#include <QGraphicsItem>
+#include <QGraphicsPixmapItem>
+#include <QImageReader>
+#include <QFontMetrics>
+#include <QShowEvent>
+#include <QScrollBar>
 #include <QScroller>
 #include <QScrollerProperties>
 #include <QLabel>
@@ -1683,6 +1694,564 @@ static QString linkifyStrongNums(const QString &html)
     return out;
 }
 
+// Объявление есть ниже, после загрузки базы мест.
+static int findPlaceIdByName(const QString &name);
+
+// ───────── Просмотр карты: полный размер, масштаб и метки мест ─────────
+// Метки берутся из таблиц maps/areas модулей-атласов (координаты в пикселях
+// исходного изображения). Клик по метке открывает статью о месте.
+class MapMarkerItem : public QGraphicsItem
+{
+public:
+    MapMarkerItem(const MapArea &area, bool highlighted, QGraphicsItem *parent = nullptr)
+        : QGraphicsItem(parent), m_area(area), m_hl(highlighted)
+    {
+        setAcceptHoverEvents(true);
+        setCursor(Qt::PointingHandCursor);
+        setToolTip(area.title);
+        setZValue(highlighted ? 20 : 10);
+    }
+    const QString &topic() const { return m_area.topic; }
+    const QString &title() const { return m_area.title; }
+    bool isHighlighted() const { return m_hl; }
+    QPointF anchorPoint() const { return m_area.center; }
+
+    QRectF boundingRect() const override
+    {
+        QRectF r = m_area.rect;
+        if (m_area.isCircle()) {
+            const qreal rad = qMax<qreal>(m_area.radius * (m_hl ? 3.2 : 2.2),
+                                         m_hl ? 36.0 : 24.0);
+            r = QRectF(m_area.center.x() - rad, m_area.center.y() - rad, rad * 2.0, rad * 2.0);
+        }
+        const qreal pad = m_hl ? 110.0 : 20.0;
+        return r.adjusted(-pad, -pad, pad, pad);
+    }
+    QPainterPath shape() const override
+    {
+        QPainterPath p;
+        if (m_area.isCircle()) {
+            const qreal rad = qMax<qreal>(m_area.radius * 1.9, 18.0);
+            p.addEllipse(m_area.center, rad, rad);
+        } else if (!m_area.polygon.isEmpty()) {
+            p.addPolygon(m_area.polygon);
+        } else {
+            p.addRect(m_area.rect);
+        }
+        return p;
+    }
+    void paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWidget *) override
+    {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        const QColor red(198, 40, 40);
+        if (m_area.isCircle()) {
+            const qreal rad = m_hl ? qMax<qreal>(m_area.radius * 3.0, 34.0)
+                                   : qMax<qreal>(m_area.radius * 1.9, 20.0);
+            painter->setBrush(QColor(red.red(), red.green(), red.blue(), m_hl ? 85 : 28));
+            QPen halo(QColor(255, 255, 255, m_hl ? 240 : 180));
+            halo.setCosmetic(true);
+            halo.setWidthF(m_hl ? 5.0 : 3.0);
+            painter->setPen(halo);
+            painter->drawEllipse(m_area.center, rad, rad);
+            QPen ring(m_hl ? red : QColor(160, 50, 40, 200));
+            ring.setCosmetic(true);
+            ring.setWidthF(m_hl ? 3.0 : 2.0);
+            painter->setPen(ring);
+            painter->setBrush(Qt::NoBrush);
+            painter->drawEllipse(m_area.center, rad, rad);
+            if (m_hl) {
+                painter->setBrush(red);
+                painter->setPen(Qt::NoPen);
+                painter->drawEllipse(m_area.center, 3.0, 3.0);
+            }
+        } else {
+            QPainterPath path;
+            if (!m_area.polygon.isEmpty()) {
+                path.addPolygon(m_area.polygon);
+                path.closeSubpath();
+            } else {
+                QRectF r = m_area.rect;
+                r.adjust(-2.5, -2.5, 2.5, 2.5);
+                path.addRoundedRect(r, 6.0, 6.0);
+            }
+            painter->setBrush(QColor(red.red(), red.green(), red.blue(), m_hl ? 70 : 22));
+            QPen halo(QColor(255, 255, 255, m_hl ? 235 : 170));
+            halo.setCosmetic(true);
+            halo.setWidthF(m_hl ? 4.5 : 2.5);
+            painter->setPen(halo);
+            painter->drawPath(path);
+            QPen ring(m_hl ? red : QColor(160, 50, 40, 190));
+            ring.setCosmetic(true);
+            ring.setWidthF(m_hl ? 2.8 : 1.8);
+            painter->setPen(ring);
+            painter->setBrush(Qt::NoBrush);
+            painter->drawPath(path);
+        }
+        if (m_hl) {
+            // Подпись рисуем в экранных пикселях, чтобы она не росла с картой.
+            const qreal scale = painter->worldTransform().m11();
+            const qreal inv = scale > 0.001 ? 1.0 / scale : 1.0;
+            QPointF anchor = m_area.center;
+            if (m_area.isCircle()) {
+                const qreal rad = qMax<qreal>(m_area.radius * 3.0, 34.0);
+                anchor = QPointF(m_area.center.x() + rad * 0.72, m_area.center.y() - rad * 0.72);
+            }
+            painter->save();
+            painter->translate(anchor);
+            painter->scale(inv, inv);
+            QFont f(QStringLiteral("DejaVu Sans"));
+            f.setPixelSize(14);
+            f.setBold(true);
+            painter->setFont(f);
+            const QFontMetricsF fm(f);
+            const QString text = QStringLiteral(" ") + m_area.title + QStringLiteral(" ");
+            const qreal tw = fm.horizontalAdvance(text);
+            const qreal th = fm.height();
+            const QRectF box(0.0, -th - 6.0, tw + 12.0, th + 8.0);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(QColor(255, 250, 240, 240));
+            painter->drawRoundedRect(box, 5.0, 5.0);
+            QPen bp(red);
+            bp.setWidthF(1.2);
+            painter->setPen(bp);
+            painter->setBrush(Qt::NoBrush);
+            painter->drawRoundedRect(box, 5.0, 5.0);
+            painter->setPen(QColor(90, 20, 10));
+            painter->drawText(box, Qt::AlignCenter, text);
+            painter->restore();
+        }
+        painter->restore();
+    }
+private:
+    MapArea m_area;
+    bool m_hl = false;
+};
+
+class MapGraphicsView : public QGraphicsView
+{
+public:
+    explicit MapGraphicsView(QWidget *parent = nullptr) : QGraphicsView(parent)
+    {
+        setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+        setResizeAnchor(QGraphicsView::AnchorViewCenter);
+        setDragMode(QGraphicsView::NoDrag);
+        setFrameShape(QFrame::NoFrame);
+        viewport()->setCursor(Qt::OpenHandCursor);
+        viewport()->setMouseTracking(true);
+        setBackgroundBrush(QColor(238, 228, 208));
+        setStyleSheet(QStringLiteral("QGraphicsView { border:1px solid #c9a870; border-radius:4px; }"));
+    }
+    std::function<void(const QString &topic, const QString &title)> onMarkerActivated;
+    std::function<void(qreal)> onScaleChanged;
+
+    void setDocumentScale(qreal s)
+    {
+        resetTransform();
+        scale(s, s);
+        notifyScale();
+    }
+    void zoomBy(qreal factor)
+    {
+        const qreal cur = transform().m11();
+        if (cur <= 0.0)
+            return;
+        const qreal next = qBound(0.1, cur * factor, 16.0);
+        const qreal f = next / cur;
+        if (qAbs(f - 1.0) < 1e-6)
+            return;
+        scale(f, f);
+        notifyScale();
+    }
+    void zoomAtViewPos(const QPoint &pos, qreal factor)
+    {
+        const qreal cur = transform().m11();
+        if (cur <= 0.0)
+            return;
+        const qreal next = qBound(0.1, cur * factor, 16.0);
+        const qreal f = next / cur;
+        if (qAbs(f - 1.0) < 1e-6)
+            return;
+        const QPointF scenePos = mapToScene(pos);
+        scale(f, f);
+        // Оставляем точку под курсором на том же месте экрана.
+        const QPointF nowView = mapFromScene(scenePos);
+        const QPointF d = nowView - QPointF(pos);
+        horizontalScrollBar()->setValue(horizontalScrollBar()->value() + qRound(d.x()));
+        verticalScrollBar()->setValue(verticalScrollBar()->value() + qRound(d.y()));
+        notifyScale();
+    }
+    void setZoomMode(bool on)
+    {
+        m_zoomMode = on;
+        if (on) {
+            if (m_zoomCursor.shape() != Qt::BitmapCursor)
+                m_zoomCursor = makeZoomCursor();
+            viewport()->setCursor(m_zoomCursor);
+        } else {
+            viewport()->setCursor(Qt::OpenHandCursor);
+        }
+    }
+    bool zoomMode() const { return m_zoomMode; }
+    void notifyScale()
+    {
+        if (onScaleChanged)
+            onScaleChanged(transform().m11());
+    }
+protected:
+    void wheelEvent(QWheelEvent *e) override
+    {
+        const int dy = e->angleDelta().y();
+        if (dy == 0) {
+            QGraphicsView::wheelEvent(e);
+            return;
+        }
+        zoomBy(dy > 0 ? 1.18 : (1.0 / 1.18));
+        e->accept();
+    }
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (m_zoomMode) {
+            if (e->button() == Qt::LeftButton) {
+                zoomAtViewPos(e->pos(), 1.4);
+                e->accept();
+                return;
+            }
+            if (e->button() == Qt::RightButton) {
+                zoomAtViewPos(e->pos(), 1.0 / 1.4);
+                e->accept();
+                return;
+            }
+        }
+        if (e->button() == Qt::LeftButton) {
+            m_pressed = true;
+            m_dragging = false;
+            m_lastPos = e->pos();
+            viewport()->setCursor(Qt::ClosedHandCursor);
+            e->accept();
+            return;
+        }
+        QGraphicsView::mousePressEvent(e);
+    }
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        if (m_pressed && (e->buttons() & Qt::LeftButton)) {
+            const QPoint d = e->pos() - m_lastPos;
+            if (!m_dragging && d.manhattanLength() > 4)
+                m_dragging = true;
+            if (m_dragging) {
+                m_lastPos = e->pos();
+                horizontalScrollBar()->setValue(horizontalScrollBar()->value() - d.x());
+                verticalScrollBar()->setValue(verticalScrollBar()->value() - d.y());
+            }
+            e->accept();
+            return;
+        }
+        QGraphicsView::mouseMoveEvent(e);
+    }
+    void mouseReleaseEvent(QMouseEvent *e) override
+    {
+        if (m_zoomMode) {
+            if (e->button() == Qt::LeftButton || e->button() == Qt::RightButton) {
+                e->accept();
+                return;
+            }
+        }
+        if (e->button() == Qt::LeftButton && m_pressed) {
+            const bool wasDrag = m_dragging;
+            m_pressed = false;
+            m_dragging = false;
+            viewport()->setCursor(m_zoomMode ? m_zoomCursor : Qt::OpenHandCursor);
+            if (!wasDrag) {
+                QGraphicsItem *it = itemAt(e->pos());
+                if (auto *marker = dynamic_cast<MapMarkerItem *>(it)) {
+                    if (onMarkerActivated && !marker->topic().isEmpty())
+                        onMarkerActivated(marker->topic(), marker->title());
+                }
+            }
+            e->accept();
+            return;
+        }
+        QGraphicsView::mouseReleaseEvent(e);
+    }
+private:
+    static QCursor makeZoomCursor()
+    {
+        QPixmap pm(32, 32);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        // Ручка лупы.
+        QPen hp(QColor(60, 40, 20));
+        hp.setWidthF(3.2);
+        hp.setCapStyle(Qt::RoundCap);
+        p.setPen(hp);
+        p.drawLine(QPointF(20.0, 20.0), QPointF(29.0, 29.0));
+        // Стекло лупы.
+        p.setPen(QPen(QColor(60, 40, 20), 2.0));
+        p.setBrush(QColor(255, 255, 255, 110));
+        p.drawEllipse(QPointF(12.0, 12.0), 9.0, 9.0);
+        // Блик.
+        p.setPen(QPen(QColor(255, 255, 255, 220), 1.4));
+        p.setBrush(Qt::NoBrush);
+        p.drawArc(QRectF(6.0, 6.0, 10.0, 10.0), 45 * 16, 90 * 16);
+        p.end();
+        return QCursor(pm, 12, 12);
+    }
+    bool m_pressed = false;
+    bool m_dragging = false;
+    bool m_zoomMode = false;
+    QCursor m_zoomCursor;
+    QPoint m_lastPos;
+};
+
+class MapViewer : public QDialog
+{
+public:
+    MapViewer(const QString &imagePath, const QString &highlightName,
+              const QString &caption, QWidget *parent = nullptr)
+        : QDialog(parent)
+    {
+        setWindowFlags(Qt::Window
+                       | Qt::WindowTitleHint
+                       | Qt::WindowSystemMenuHint
+                       | Qt::WindowMinMaxButtonsHint
+                       | Qt::WindowCloseButtonHint);
+        setAttribute(Qt::WA_DeleteOnClose, true);
+        setModal(false);
+        resize(1100, 820);
+        setMinimumSize(640, 480);
+        setStyleSheet(QStringLiteral("QDialog { background:#f0e6d0; }"));
+        auto *lay = new QVBoxLayout(this);
+        lay->setContentsMargins(8, 8, 8, 8);
+        lay->setSpacing(6);
+
+        const QFileInfo fi(imagePath);
+        const MapInfo info = Module::mapInfoForImage(imagePath);
+        const QString title = !info.title.isEmpty() ? info.title
+                              : (!caption.isEmpty() ? caption : fi.fileName());
+        m_title = title;
+
+        auto *top = new QHBoxLayout;
+        top->setSpacing(6);
+
+        const QString btnCss = QStringLiteral(
+            "QPushButton { background:#efe0c4; color:#2c1810; border:1px solid #c9a870; "
+            "border-radius:6px; padding:4px 10px; font-weight:600; }"
+            "QPushButton:hover { background:#e6d2ae; }"
+            "QPushButton:checked { background:#e0c090; border-color:#a07030; }");
+        auto makeBtn = [&](const QString &text, const QString &tip) {
+            auto *b = new QPushButton(text, this);
+            b->setCursor(Qt::PointingHandCursor);
+            b->setFixedHeight(30);
+            b->setStyleSheet(btnCss);
+            b->setToolTip(tip);
+            return b;
+        };
+
+        auto *titleLbl = new QLabel(title, this);
+        titleLbl->setStyleSheet(QStringLiteral("color:#2c1810; font-weight:700; font-size:15px;"));
+        titleLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        top->addWidget(titleLbl, 1);
+        m_scaleLbl = new QLabel(QStringLiteral("100%"), this);
+        m_scaleLbl->setStyleSheet(QStringLiteral("color:#5a4a3a; font-size:12px; min-width:44px;"));
+        m_scaleLbl->setAlignment(Qt::AlignCenter);
+
+        QPushButton *minus = makeBtn(QStringLiteral("−"), QString::fromUtf8("Уменьшить"));
+        QPushButton *plus = makeBtn(QStringLiteral("+"), QString::fromUtf8("Увеличить"));
+        QPushButton *one = makeBtn(QStringLiteral("1:1"), QString::fromUtf8("Реальный размер"));
+        m_zoomBtn = makeBtn(QString(),
+                            QString::fromUtf8("Лупа: клик по карте — увеличить, правый клик — уменьшить"));
+        m_zoomBtn->setCheckable(true);
+        m_zoomBtn->setIcon(QIcon(makeMagnifierIcon()));
+        m_zoomBtn->setIconSize(QSize(18, 18));
+        m_zoomBtn->setFixedWidth(34);
+        m_zoomBtn->setStyleSheet(btnCss + QStringLiteral("QPushButton { padding:0; }"));
+        top->addWidget(m_scaleLbl);
+        top->addWidget(minus);
+        top->addWidget(plus);
+        top->addWidget(one);
+        top->addWidget(m_zoomBtn);
+        lay->addLayout(top);
+
+        m_view = new MapGraphicsView(this);
+        lay->addWidget(m_view, 1);
+
+        QLabel *hint = new QLabel(QString::fromUtf8(
+            "Колесо — масштаб · перетаскивание — сдвиг · лупа — клик по карте увеличивает · "
+            "клик по метке — открыть место"), this);
+        hint->setStyleSheet(QStringLiteral("color:#6a5a42; font-size:11px;"));
+        lay->addWidget(hint);
+
+        QImageReader reader(imagePath);
+        reader.setAutoTransform(true);
+        QImage img = reader.read();
+        if (img.isNull()) {
+            auto *err = new QLabel(QString::fromUtf8("Не удалось открыть изображение карты."), this);
+            err->setAlignment(Qt::AlignCenter);
+            lay->addWidget(err, 1);
+            m_view->hide();
+            setWindowTitle(QString::fromUtf8("Карта — %1").arg(title));
+            return;
+        }
+        const QPixmap pm = QPixmap::fromImage(img);
+        m_scene = new QGraphicsScene(this);
+        m_scene->setSceneRect(0, 0, pm.width(), pm.height());
+        m_view->setScene(m_scene);
+        auto *pixItem = m_scene->addPixmap(pm);
+        pixItem->setTransformationMode(Qt::SmoothTransformation);
+        pixItem->setZValue(0);
+
+        const MapArea *hl = (!highlightName.isEmpty() && info.isValid())
+                                        ? info.findArea(highlightName) : nullptr;
+        for (int i = 0; i < info.areas.size(); ++i) {
+            const bool isHl = hl && (hl == &info.areas[i]);
+            auto *marker = new MapMarkerItem(info.areas[i], isHl);
+            m_scene->addItem(marker);
+            if (isHl) {
+                m_hlCenter = info.areas[i].center;
+                m_hasHlCenter = true;
+            }
+        }
+
+        QPointer<MapViewer> self(this);
+        m_view->onMarkerActivated = [self](const QString &topic, const QString &) {
+            if (self && self->m_onPlace)
+                self->m_onPlace(topic);
+        };
+        m_view->onScaleChanged = [this](qreal s) {
+            if (m_scaleLbl)
+                m_scaleLbl->setText(QStringLiteral("%1%").arg(qRound(s * 100.0)));
+        };
+        connect(minus, &QPushButton::clicked, this, [this]() {
+            if (m_view) m_view->zoomBy(1.0 / 1.25);
+        });
+        connect(plus, &QPushButton::clicked, this, [this]() {
+            if (m_view) m_view->zoomBy(1.25);
+        });
+        connect(one, &QPushButton::clicked, this, [this]() {
+            if (!m_view || !m_scene)
+                return;
+            const QPointF c = m_view->mapToScene(m_view->viewport()->rect().center());
+            m_view->setDocumentScale(1.0);
+            m_view->centerOn(c);
+        });
+        connect(m_zoomBtn, &QPushButton::toggled, this, [this](bool on) {
+            if (m_view)
+                m_view->setZoomMode(on);
+        });
+        setWindowTitle(QString::fromUtf8("Карта — %1").arg(title));
+    }
+
+    void setOnPlace(std::function<void(const QString &topic)> cb) { m_onPlace = std::move(cb); }
+    void fitView()
+    {
+        if (!m_view || !m_scene)
+            return;
+        const QRectF sr = m_scene->sceneRect();
+        if (sr.isEmpty())
+            return;
+        const QSize vp = m_view->viewport()->size();
+        if (vp.isEmpty())
+            return;
+        const qreal fit = qMin(qreal(vp.width()) / sr.width(), qreal(vp.height()) / sr.height());
+        m_view->setDocumentScale(fit * 0.98);
+        m_view->centerOn(sr.center());
+    }
+protected:
+    void showEvent(QShowEvent *e) override
+    {
+        QDialog::showEvent(e);
+        if (m_firstShow) {
+            m_firstShow = false;
+            QTimer::singleShot(0, this, [this]() { initialView(); });
+        }
+    }
+private:
+    static QPixmap makeMagnifierIcon()
+    {
+        QPixmap pm(36, 36);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        // Ручка лупы.
+        QPen hp(QColor(44, 24, 16));
+        hp.setWidthF(5.0);
+        hp.setCapStyle(Qt::RoundCap);
+        p.setPen(hp);
+        p.drawLine(QPointF(23.0, 23.0), QPointF(32.0, 32.0));
+        // Стекло лупы.
+        p.setPen(QPen(QColor(44, 24, 16), 3.2));
+        p.setBrush(QColor(232, 246, 255));
+        p.drawEllipse(QPointF(14.0, 14.0), 10.0, 10.0);
+        // Блик.
+        p.setPen(QPen(QColor(255, 255, 255), 2.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawArc(QRectF(7.0, 7.0, 12.0, 12.0), 45 * 16, 90 * 16);
+        p.end();
+        return pm;
+    }
+    void initialView()
+    {
+        if (!m_view || !m_scene)
+            return;
+        const QRectF sr = m_scene->sceneRect();
+        if (sr.isEmpty())
+            return;
+        const QSize vp = m_view->viewport()->size();
+        if (vp.isEmpty())
+            return;
+        const qreal fit = qMin(qreal(vp.width()) / sr.width(), qreal(vp.height()) / sr.height());
+        if (m_hasHlCenter) {
+            // Место показываем крупно, с запасом вокруг — как в бумажном атласе.
+            qreal target = qMax(fit, qreal(1.5));
+            const qreal cap = qMax(fit, qreal(2.6));
+            if (target > cap)
+                target = cap;
+            m_view->setDocumentScale(target);
+            m_view->centerOn(m_hlCenter);
+        } else {
+            fitView();
+        }
+    }
+    QString m_title;
+    MapGraphicsView *m_view = nullptr;
+    QGraphicsScene *m_scene = nullptr;
+    QLabel *m_scaleLbl = nullptr;
+    QPushButton *m_zoomBtn = nullptr;
+    std::function<void(const QString &)> m_onPlace;
+    QPointF m_hlCenter;
+    bool m_hasHlCenter = false;
+    bool m_firstShow = true;
+};
+
+// Разбор ссылки mapview:<base64> (путь к картинке, место для подсветки, подпись).
+static bool decodeMapViewHref(const QUrl &url, QString *imagePath, QString *highlight,
+                              QString *caption)
+{
+    QString s = url.toString();
+    const int colon = s.indexOf(QLatin1Char(':'));
+    if (colon < 0)
+        return false;
+    s = s.mid(colon + 1);
+    while (s.startsWith(QLatin1Char('/')))
+        s.remove(0, 1);
+    const int q = s.indexOf(QLatin1Char('?'));
+    if (q >= 0)
+        s = s.left(q);
+    const QByteArray raw = QByteArray::fromBase64(s.toLatin1(), QByteArray::Base64UrlEncoding);
+    if (raw.isEmpty())
+        return false;
+    const QStringList parts = QString::fromUtf8(raw).split(QChar(0x1f));
+    if (parts.isEmpty() || parts.first().isEmpty())
+        return false;
+    *imagePath = parts.value(0);
+    *highlight = parts.value(1);
+    *caption = parts.value(2);
+    return true;
+}
+
 class WordInfoWindow : public QMainWindow
 {
     struct HistEntry {
@@ -1836,42 +2405,10 @@ public:
         m_audioPanel->setVisible(false);
         lay->addWidget(m_audioPanel, 0);
 
-        m_player = new AudioPlayer(m_audioPanel);
-        m_audioTick = new QTimer(m_audioPanel);
-        m_audioTick->setInterval(50);
-        QObject::connect(m_audioTick, &QTimer::timeout, [this]() {
-            if (!m_player || !m_progress) return;
-            if (!m_player->isPlaying()) {
-                // доиграть до конца и остановить тикер
-                if (m_progress->value() > 0 && m_progress->value() < 1000) {
-                    const double pr = m_player->progress();
-                    m_progress->setValue(int(pr * 1000.0));
-                    if (pr >= 0.995 || !m_player->isPlaying()) {
-                        m_progress->setValue(1000);
-                        m_audioTick->stop();
-                        if (m_playBtn)
-                            m_playBtn->setText(QString::fromUtf8("▶ Произнести"));
-                    }
-                } else {
-                    m_audioTick->stop();
-                    if (m_playBtn)
-                        m_playBtn->setText(QString::fromUtf8("▶ Произнести"));
-                }
-                return;
-            }
-            const double pr = m_player->progress();
-            m_progress->blockSignals(true);
-            m_progress->setValue(int(pr * 1000.0));
-            m_progress->blockSignals(false);
-            if (pr >= 0.995) {
-                m_progress->setValue(1000);
-                m_player->stop();
-                m_audioTick->stop();
-                if (m_playBtn)
-                    m_playBtn->setText(QString::fromUtf8("▶ Произнести"));
-            }
-        });
+        // Аудиодвижок создаётся только при первом воспроизведении: его запуск
+        // занимает время и не должен тормозить открытие окна.
         QObject::connect(m_playBtn, &QPushButton::clicked, [this]() {
+            ensurePlayer();
             if (!m_player) return;
             if (m_player->isPlaying()) {
                 m_player->pause();
@@ -2024,6 +2561,12 @@ public:
         takeClickSnapshot();
 
         const QString scheme = url.scheme().toLower();
+        if (scheme == QLatin1String("mapview")) {
+            QString img, hl, cap;
+            if (decodeMapViewHref(url, &img, &hl, &cap))
+                openMapViewer(img, hl, cap);
+            return;
+        }
         if (scheme == QLatin1String("ref") || scheme == QLatin1String("synref")
             || url.toString().startsWith(QLatin1String("ref:"), Qt::CaseInsensitive)
             || url.toString().startsWith(QLatin1String("synref:"), Qt::CaseInsensitive)) {
@@ -2107,9 +2650,79 @@ public:
         m_externalAnchorHandler = handler;
     }
 
+    /** Открыть полноразмерную карту; клик по метке — переход к статье о месте. */
+    void openMapViewer(const QString &imagePath, const QString &highlight,
+                       const QString &caption)
+    {
+        if (m_mapViewer)
+            m_mapViewer->close();
+        auto *viewer = new MapViewer(imagePath, highlight, caption, this);
+        viewer->setOnPlace([this](const QString &topic) {
+            const int pid = findPlaceIdByName(topic);
+            QUrl u;
+            if (pid >= 0)
+                u = QUrl(QStringLiteral("place:%1").arg(pid));
+            else
+                u = QUrl(QStringLiteral("s:")
+                         + QString::fromLatin1(QUrl::toPercentEncoding(topic)));
+            if (m_externalAnchorHandler) {
+                m_nestedRequest = true;
+                m_externalAnchorHandler(u);
+                m_nestedRequest = false;
+            }
+            if (m_mapViewer)
+                m_mapViewer->close();
+        });
+        m_mapViewer = viewer;
+        viewer->show();
+        viewer->raise();
+        viewer->activateWindow();
+    }
+
     void setOnClosed(const std::function<void()> &cb)
     {
         m_onClosed = cb;
+    }
+
+    void ensurePlayer()
+    {
+        if (m_player)
+            return;
+        m_player = new AudioPlayer(m_audioPanel);
+        m_audioTick = new QTimer(m_audioPanel);
+        m_audioTick->setInterval(50);
+        QObject::connect(m_audioTick, &QTimer::timeout, [this]() {
+            if (!m_player || !m_progress) return;
+            if (!m_player->isPlaying()) {
+                // доиграть до конца и остановить тикер
+                if (m_progress->value() > 0 && m_progress->value() < 1000) {
+                    const double pr = m_player->progress();
+                    m_progress->setValue(int(pr * 1000.0));
+                    if (pr >= 0.995 || !m_player->isPlaying()) {
+                        m_progress->setValue(1000);
+                        m_audioTick->stop();
+                        if (m_playBtn)
+                            m_playBtn->setText(QString::fromUtf8("▶ Произнести"));
+                    }
+                } else {
+                    m_audioTick->stop();
+                    if (m_playBtn)
+                        m_playBtn->setText(QString::fromUtf8("▶ Произнести"));
+                }
+                return;
+            }
+            const double pr = m_player->progress();
+            m_progress->blockSignals(true);
+            m_progress->setValue(int(pr * 1000.0));
+            m_progress->blockSignals(false);
+            if (pr >= 0.995) {
+                m_progress->setValue(1000);
+                m_player->stop();
+                m_audioTick->stop();
+                if (m_playBtn)
+                    m_playBtn->setText(QString::fromUtf8("▶ Произнести"));
+            }
+        });
     }
 
     void setAudioFile(const QString &path, const QString &caption = QString())
@@ -2117,6 +2730,8 @@ public:
         m_audioFile = path;
         if (m_audioPanel)
             m_audioPanel->setVisible(!path.isEmpty());
+        if (!path.isEmpty())
+            ensurePlayer();
         if (!path.isEmpty() && m_player) {
             m_player->stop();
             m_player->setFile(path);
@@ -2434,7 +3049,19 @@ public:
             || title.contains(QString::fromUtf8("толкован"), Qt::CaseInsensitive)
             || title.contains(QString::fromUtf8("Переводы"), Qt::CaseInsensitive);
         updateFilterButtonState();
+        const int keepScroll = (m_browser && m_browser->verticalScrollBar())
+                                   ? m_browser->verticalScrollBar()->value() : 0;
         applyPage();
+        // Дополнение карточки (статьи словарей) не должно уводить прокрутку вверх.
+        if (keepScroll > 0 && m_browser) {
+            QPointer<QTextBrowser> b = m_browser;
+            for (int delay : {0, 80}) {
+                QTimer::singleShot(delay, m_browser, [b, keepScroll]() {
+                    if (b && b->verticalScrollBar())
+                        b->verticalScrollBar()->setValue(qMin(keepScroll, b->verticalScrollBar()->maximum()));
+                });
+            }
+        }
     }
 
     void navigateTo(const QString &title, const QString &html) {
@@ -2485,6 +3112,8 @@ public:
     {
         if (m_filterDialogTitle.contains(QString::fromUtf8("Библия"), Qt::CaseInsensitive))
             return QStringLiteral("filter/bible/enabled");
+        if (m_filterDialogTitle.contains(QString::fromUtf8("Карты"), Qt::CaseInsensitive))
+            return QStringLiteral("filter/maps/enabled");
         return QStringLiteral("filter/commentary/enabled");
     }
 
@@ -2505,6 +3134,12 @@ public:
             known.insert(n);
         for (const QString &n : saved) {
             if (known.contains(n))
+                m_filterEnabled.insert(n);
+        }
+        // Старое сохранённое значение не подходит к текущему списку
+        // (например, осталось от карт/атласов) — включаем все модули.
+        if (m_filterEnabled.isEmpty()) {
+            for (const QString &n : m_filterAllNames)
                 m_filterEnabled.insert(n);
         }
     }
@@ -2737,6 +3372,7 @@ public:
     std::function<QString(const QString &)> m_sectionLoader;
     std::function<void(const QUrl &)> m_externalAnchorHandler;
     std::function<void()> m_onClosed;
+    QPointer<MapViewer> m_mapViewer;
     bool m_nestedRequest = false;
     HistEntry m_pendingRestore;
     int m_restoreGen = 0;
@@ -3223,7 +3859,7 @@ static QString wrapSynodalParagraphs(const QString &html, int book, int chapter,
 class MonoIconButton : public QPushButton
 {
 public:
-    enum Kind { Strong, Greek, Paragraphs, Lupa, Binocular };
+    enum Kind { Strong, Greek, Paragraphs, Lupa, Globe, Binocular };
 
     explicit MonoIconButton(Kind kind, QWidget *parent = nullptr)
         : QPushButton(parent), m_kind(kind)
@@ -3299,6 +3935,28 @@ private:
             p.drawEllipse(circle);
             p.drawLine(QPointF(circle.right() - 2.2, circle.bottom() - 2.2),
                        QPointF(r.right() - 1.0, r.bottom() - 1.0));
+        } else if (m_kind == Globe) {
+            // Глобус: круг, меридиан, экватор и параллель.
+            const QPointF ctr = r.center();
+            const qreal rad = r.width() * 0.45;
+            QPen pen(ink, 1.9);
+            pen.setCapStyle(Qt::RoundCap);
+            p.setPen(pen);
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(ctr, rad, rad);
+            // Меридиан.
+            p.save();
+            p.translate(ctr);
+            p.scale(0.5, 1.0);
+            p.drawEllipse(QPointF(0.0, 0.0), rad, rad);
+            p.restore();
+            // Экватор.
+            p.drawLine(QPointF(ctr.x() - rad, ctr.y()), QPointF(ctr.x() + rad, ctr.y()));
+            // Параллель (северная дуга).
+            p.drawArc(QRectF(ctr.x() - rad, ctr.y() - rad * 0.95, rad * 2.0, rad * 1.05),
+                      35 * 16, 110 * 16);
+            p.drawArc(QRectF(ctr.x() - rad, ctr.y() - rad * 0.10, rad * 2.0, rad * 1.05),
+                      215 * 16, 110 * 16);
         } else if (m_kind == Binocular) {
             // Залитый силуэт бинокля: два ствола с большими объективами,
             // окуляры сверху, перемычка и винт фокусировки по центру.
@@ -3478,6 +4136,16 @@ BibleView::BibleView(QWidget *parent)
     connect(m_lupaBtn, &QPushButton::toggled, this, &BibleView::onToggleLupa);
 
     searchLayout->addSpacing(3);
+    m_globeBtn = new MonoIconButton(MonoIconButton::Globe, this);
+    m_globeBtn->setChecked(true);
+    m_globeBtn->setToolTip(QString::fromUtf8(
+        "Глобус — названия городов, сёл, морей и других мест в тексте: показать / скрыть. "
+        "Клик по названию открывает карточку места"));
+    m_globeBtn->setAccessibleName(QString::fromUtf8("Географические названия"));
+    searchLayout->addWidget(m_globeBtn);
+    connect(m_globeBtn, &QPushButton::toggled, this, &BibleView::onTogglePlaces);
+
+    searchLayout->addSpacing(3);
     m_searchBtn = new MonoIconButton(MonoIconButton::Binocular, this);
     m_searchBtn->setCheckable(false);
     m_searchBtn->setToolTip(QString::fromUtf8(
@@ -3637,6 +4305,13 @@ BibleView::BibleView(QWidget *parent)
             m_lupaBtn->setChecked(lupa);
             m_lupaBtn->blockSignals(false);
         }
+        const bool places = appSettings().value(QStringLiteral("ui/showPlaces"), true).toBool();
+        m_showPlaces = places;
+        if (m_globeBtn) {
+            m_globeBtn->blockSignals(true);
+            m_globeBtn->setChecked(places);
+            m_globeBtn->blockSignals(false);
+        }
     }
 
 
@@ -3662,6 +4337,7 @@ BibleView::BibleView(QWidget *parent)
     // Синхронный скролл
     connect(m_textView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int) {
         emit scrollRatioChanged(scrollRatio());
+        syncVerseFromScroll();
     });
     connect(m_textView, &QWidget::customContextMenuRequested,
             this, &BibleView::onTextContextMenu);
@@ -5251,7 +5927,7 @@ void addBookComboHeader(QComboBox *combo, const QString &title)
 
 } // namespace
 
-void BibleView::setModule(Module *module)
+void BibleView::setModule(Module *module, bool loadFirstChapter)
 {
     const bool prevBlock = m_blockSettingsSave;
     m_blockSettingsSave = true;
@@ -5345,7 +6021,10 @@ void BibleView::setModule(Module *module)
         fillChapterCombo(m_currentBook, 1);
         m_currentChapter = m_chapterCombo->currentData().toInt();
         m_currentVerse = 1;
-        loadChapter(); // m_blockSettingsSave == true → без sync соседей
+        // При восстановлении позиции из настроек главу загрузит goTo(),
+        // поэтому лишний рендер первой книги не нужен.
+        if (loadFirstChapter)
+            loadChapter(); // m_blockSettingsSave == true → без sync соседей
     }
     m_blockSettingsSave = prevBlock;
 }
@@ -5600,6 +6279,7 @@ void BibleView::updateFeatureButtons(bool strong, bool greek, bool paragraphs, b
     }
     if (m_paraBtn) m_paraBtn->setEnabled(paragraphs);
     if (m_lupaBtn) m_lupaBtn->setEnabled(lupa);
+    if (m_globeBtn) m_globeBtn->setEnabled(lupa);
 }
 
 void BibleView::onToggleStrongNums(bool on)
@@ -5645,6 +6325,130 @@ void BibleView::onToggleParagraphs(bool on)
         // режим рассчитан на Синодальный — мягко предупредим в статусе через подсказку окна
     }
     reloadChapterPreservingScroll();
+}
+
+void BibleView::onTogglePlaces(bool on)
+{
+    m_showPlaces = on;
+    if (m_globeBtn && m_globeBtn->isChecked() != on) {
+        m_globeBtn->blockSignals(true);
+        m_globeBtn->setChecked(on);
+        m_globeBtn->blockSignals(false);
+    }
+    appSettings().setValue(QStringLiteral("ui/showPlaces"), on);
+    appSettings().sync();
+    // Без перезагрузки главы: только подчёркивание у названий мест.
+    applyPlacesLinkStyle(on);
+}
+
+void BibleView::applyPlacesLinkStyle(bool on)
+{
+    if (!m_textView || !m_textView->document())
+        return;
+    QTextDocument *doc = m_textView->document();
+    struct Range { int pos; int len; QTextCharFormat fmt; };
+    QVector<Range> ranges;
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (!frag.isValid())
+                continue;
+            const QTextCharFormat fmt = frag.charFormat();
+            if (!fmt.isAnchor())
+                continue;
+            const QString href = fmt.anchorHref();
+            bool isPlace = href.startsWith(QStringLiteral("place:"), Qt::CaseInsensitive);
+            if (!isPlace) {
+                for (const QString &n : fmt.anchorNames()) {
+                    if (n.startsWith(QStringLiteral("place:"), Qt::CaseInsensitive)) {
+                        isPlace = true;
+                        break;
+                    }
+                }
+            }
+            if (!isPlace)
+                continue;
+            QTextCharFormat nf = fmt;
+            nf.setFontUnderline(on);
+            nf.setForeground(QColor(0x2c, 0x18, 0x10));
+            ranges.append({frag.position(), frag.length(), nf});
+        }
+    }
+    if (ranges.isEmpty())
+        return;
+    QTextCursor edit(doc);
+    edit.beginEditBlock();
+    for (const Range &r : ranges) {
+        QTextCursor c(doc);
+        c.setPosition(r.pos);
+        c.setPosition(r.pos + r.len, QTextCursor::KeepAnchor);
+        c.setCharFormat(r.fmt);
+    }
+    edit.endEditBlock();
+    m_textView->viewport()->update();
+}
+
+int BibleView::visibleVerseAtTop() const
+{
+    if (!m_textView || !m_textView->document())
+        return m_currentVerse;
+    QTextDocument *doc = m_textView->document();
+    auto verseInBlock = [](const QTextBlock &b) -> int {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (!frag.isValid())
+                continue;
+            const QTextCharFormat fmt = frag.charFormat();
+            if (!fmt.isAnchor())
+                continue;
+            for (QString n : fmt.anchorNames()) {
+                if (n.startsWith(QLatin1Char('#')))
+                    n = n.mid(1);
+                if (!n.startsWith(QLatin1Char('v')))
+                    continue;
+                bool ok = false;
+                const int v = n.mid(1).toInt(&ok);
+                if (ok && v > 0)
+                    return v;
+            }
+        }
+        return 0;
+    };
+    const QTextCursor top = m_textView->cursorForPosition(QPoint(2, 2));
+    const QTextBlock b = top.block();
+    if (!b.isValid())
+        return m_currentVerse;
+    for (QTextBlock cur = b; cur.isValid(); cur = cur.next()) {
+        const int v = verseInBlock(cur);
+        if (v > 0)
+            return v;
+    }
+    for (QTextBlock cur = b.previous(); cur.isValid(); cur = cur.previous()) {
+        const int v = verseInBlock(cur);
+        if (v > 0)
+            return v;
+    }
+    return m_currentVerse;
+}
+
+void BibleView::syncVerseFromScroll()
+{
+    if (!m_verseCombo || m_verseCombo->count() == 0 || m_blockSettingsSave)
+        return;
+    if (!m_module || m_currentBook <= 0 || m_currentChapter <= 0)
+        return;
+    if (m_verseCombo->view() && m_verseCombo->view()->isVisible())
+        return;
+    const int v = visibleVerseAtTop();
+    if (v <= 0 || v == m_currentVerse)
+        return;
+    const int ix = m_verseCombo->findData(v);
+    if (ix < 0)
+        return;
+    m_currentVerse = v;
+    m_verseCombo->blockSignals(true);
+    m_verseCombo->setCurrentIndex(ix);
+    m_verseCombo->blockSignals(false);
 }
 
 void BibleView::onToggleLupa(bool on)
@@ -5786,119 +6590,235 @@ void BibleView::showParagraphAnalysis(int book, int chapter, int vFrom, int vTo)
 
 static QString stripHtmlTags(const QString &html);
 
-// Набор стихов текущей главы, для которых есть карты/атласы.
-static QSet<int> versesWithMapsForChapter(int book, int chapter, int canonicalBook)
+// ===== География: открытые данные OpenBible.info / Wikidata =====
+// Ресурс resources/bible_places.json собирается скриптом tools/build_places_data.py.
+struct PlaceEntry {
+    QString name, desc, site, certainty, qid, openbible;
+    QStringList alt;
+    double lat = 0, lon = 0;
+    bool hasCoords = false;
+    QSet<int> verses; // canon*1000000 + chapter*1000 + verse
+};
+
+struct PlacesDb {
+    bool loaded = false;
+    QVector<PlaceEntry> places;
+    QHash<QString, QVector<int>> formToIds;
+};
+
+static int placeVerseKey(int canon, int ch, int v)
 {
-    QSet<int> result;
-    QStringList roots;
-    roots << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/modules");
-    roots << QDir::homePath() + QStringLiteral("/.local/share/StronexBible/modules");
-    roots << QDir::homePath() + QStringLiteral("/.local/share/ModulariuM/modules");
-    roots << QDir::homePath() + QStringLiteral("/.local/share/bibleapp/modules");
-    roots << QDir::homePath() + QStringLiteral("/.config/StronexBible/modules");
-    roots << QDir::homePath() + QStringLiteral("/.config/ModulariuM/modules");
-    roots << QDir::homePath() + QStringLiteral("/.config/bibleapp/modules");
-    roots << QCoreApplication::applicationDirPath() + QStringLiteral("/../share/bibleapp/modules");
-    roots << QStringLiteral("/usr/share/bibleapp/modules");
+    return canon * 1000000 + ch * 1000 + v;
+}
 
-    auto isMapOrAtlas = [](const Module &mod) -> bool {
-        if (!mod.isValid())
-            return false;
-        if (mod.category() == CatMap || mod.category() == CatAtlas)
-            return true;
-        const QString tl = mod.type().toLower().trimmed();
-        const QString kl = mod.kind().toLower().trimmed();
-        const QString nl = mod.name().toLower();
-        if (tl.contains(QLatin1String("comment")) || tl.contains(QString::fromUtf8("коммент"))
-            || tl.contains(QLatin1String("exposit")) || tl.contains(QString::fromUtf8("толкован"))
-            || tl.contains(QLatin1String("dict")) || tl.contains(QLatin1String("lexicon"))
-            || tl.contains(QString::fromUtf8("словар")) || tl.contains(QLatin1String("bible"))
-            || tl == QLatin1String("text"))
-            return false;
-        if (nl.contains(QLatin1String("comment")) || nl.contains(QString::fromUtf8("коммент"))
-            || nl.contains(QLatin1String("exposit")) || nl.contains(QString::fromUtf8("толкован"))
-            || nl.contains(QLatin1String("dictionary")) || nl.contains(QString::fromUtf8("словар"))
-            || nl.contains(QLatin1String("bible")) || nl.contains(QString::fromUtf8("библи")))
-            return false;
-        if (kl == QLatin1String("map") || kl == QLatin1String("atlas"))
-            return true;
-        if (tl.contains(QLatin1String("map")) || tl.contains(QLatin1String("atlas"))
-            || tl.contains(QString::fromUtf8("карт")))
-            return true;
-        if (nl.contains(QRegularExpression(QStringLiteral("\\b(карт[аы]?|atlas|map)\\b"))))
-            return true;
-        return false;
-    };
-
-    for (const QString &root : roots) {
-        QDir dir(root);
-        if (!dir.exists())
-            continue;
-        for (const QString &folder : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-            const QString path = dir.absoluteFilePath(folder);
-            Module mod(path);
-            if (!mod.isValid() || !isMapOrAtlas(mod))
-                continue;
-            int modBookId = -1;
-            for (const auto &b : mod.books()) {
-                // match by canonical book name
-            }
-            // Simpler: iterate all books of mod, check getVerseText for this chapter/verse.
-            // But mod books may be topics, not bible books. Handle both:
-            // 1) If mod has a book matching current book name (bible module), use it.
-            // 2) Otherwise scan articles for mentions.
-            // Find bible book id:
-            for (const auto &b : mod.books()) {
-                QString got = b.fullName.isEmpty() ? b.shortName : b.fullName;
-                int num = canonicalBookNumber(normalizeRuBookAlias(got));
-                // book here is module book id; convert to canonical
-                const int canonBook = canonicalBook;
-                if (num == canonBook) { modBookId = b.id; break; }
-            }
-            if (modBookId >= 0) {
-                // check verses in this chapter
-                // get verse count
-                // We'll just probe verses 1..200
-                for (int v = 1; v <= 200; ++v) {
-                    QString t = mod.getVerseText(modBookId, chapter, v);
-                    if (!t.trimmed().isEmpty())
-                        result.insert(v);
-                }
-            } else {
-                // scan articles
-                for (const auto &b : mod.books()) {
-                    QString t = mod.getVerseText(b.id, 1, 1);
-                    if (t.trimmed().isEmpty())
-                        continue;
-                    // parse mentions (без HTML-ссылок — перекрёстные ссылки не карты)
-                    QString cleanedArt = t;
-                    cleanedArt.remove(QRegularExpression(QStringLiteral("<a[^>]*>.*?</a>"),
-                        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption));
-                    const QString plain = stripHtmlTags(cleanedArt);
-                    static const QRegularExpression re(
-                        QString::fromUtf8(R"(([\p{L}\d][\p{L}\d\s\-–.]*?)\s+(\d+)\s*[:.]\s*(\d+)(?:\s*[-–,]\s*(\d+))?)"),
-                        QRegularExpression::UseUnicodePropertiesOption);
-                    auto it = re.globalMatch(plain);
-                    while (it.hasNext()) {
-                        const auto m = it.next();
-                        const QString nameRaw = m.captured(1).trimmed();
-                        const int ch = m.captured(2).toInt();
-                        const int v1 = m.captured(3).toInt();
-                        int v2 = m.captured(4).isEmpty() ? v1 : m.captured(4).toInt();
-                        if (v2 < v1) v2 = v1;
-                        const QString norm = normalizeRuBookAlias(nameRaw);
-                        const int bookNum = canonicalBookNumber(norm);
-                        const int canonBook = canonicalBook;
-                        if (bookNum != canonBook) continue;
-                        if (ch != chapter) continue;
-                        for (int v = v1; v <= v2; ++v)
-                            result.insert(v);
-                    }
-                }
+static PlacesDb &placesDb()
+{
+    static PlacesDb db;
+    if (db.loaded)
+        return db;
+    db.loaded = true;
+    QFile f(QStringLiteral(":/bible_places.json"));
+    if (!f.exists()) {
+        const QStringList cands = {
+            QCoreApplication::applicationDirPath() + QStringLiteral("/resources/bible_places.json"),
+            QCoreApplication::applicationDirPath() + QStringLiteral("/../share/bibleapp/bible_places.json"),
+            QStringLiteral("/usr/share/bibleapp/bible_places.json"),
+        };
+        for (const QString &p : cands) {
+            if (QFile::exists(p)) {
+                f.setFileName(p);
+                break;
             }
         }
     }
-    return result;
+    if (!f.open(QIODevice::ReadOnly))
+        return db;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject())
+        return db;
+    const QJsonArray arr = doc.object().value(QStringLiteral("places")).toArray();
+    db.places.reserve(arr.size());
+    for (const QJsonValue &val : arr) {
+        const QJsonObject o = val.toObject();
+        PlaceEntry e;
+        e.name = o.value(QStringLiteral("name")).toString();
+        if (e.name.isEmpty())
+            continue;
+        e.desc = o.value(QStringLiteral("desc")).toString();
+        e.site = o.value(QStringLiteral("site")).toString();
+        e.certainty = o.value(QStringLiteral("certainty")).toString();
+        e.qid = o.value(QStringLiteral("qid")).toString();
+        e.openbible = o.value(QStringLiteral("openbible")).toString();
+        e.alt = o.value(QStringLiteral("alt")).toVariant().toStringList();
+        if (o.contains(QStringLiteral("lat")) && !o.value(QStringLiteral("lat")).isNull()) {
+            e.lat = o.value(QStringLiteral("lat")).toDouble();
+            e.hasCoords = true;
+        }
+        if (o.contains(QStringLiteral("lon")) && !o.value(QStringLiteral("lon")).isNull())
+            e.lon = o.value(QStringLiteral("lon")).toDouble();
+        const QString vs = o.value(QStringLiteral("verses")).toString();
+        for (const QString &ref : vs.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            const QStringList parts = ref.split(QLatin1Char(':'));
+            if (parts.size() != 3)
+                continue;
+            e.verses.insert(placeVerseKey(parts[0].toInt(), parts[1].toInt(), parts[2].toInt()));
+        }
+        const int idx = db.places.size();
+        db.places.append(e);
+        for (const QJsonValue &fv : o.value(QStringLiteral("forms")).toArray()) {
+            const QString form = fv.toString();
+            if (form.isEmpty())
+                continue;
+            QVector<int> &ids = db.formToIds[form.toLower()];
+            if (!ids.contains(idx))
+                ids.append(idx);
+        }
+    }
+    return db;
+}
+
+// Ищет место из открытой базы по точному названию/альтернативе (для меток на картах).
+static int findPlaceIdByName(const QString &nameIn)
+{
+    PlacesDb &db = placesDb();
+    const QString name = nameIn.trimmed();
+    if (!db.loaded || db.places.isEmpty() || name.isEmpty())
+        return -1;
+    for (int i = 0; i < db.places.size(); ++i) {
+        const PlaceEntry &e = db.places[i];
+        if (e.name.compare(name, Qt::CaseInsensitive) == 0)
+            return i;
+        for (const QString &a : e.alt) {
+            if (a.compare(name, Qt::CaseInsensitive) == 0)
+                return i;
+        }
+    }
+    return -1;
+}
+
+
+// Учитывает номер стиха (<div id='vN'>) и стихи из открытых данных,
+// поэтому не трогает слова внутри ссылок и не путает имена с людьми.
+static QString linkifyPlaces(const QString &html, int canonBook, int chapter)
+{
+    PlacesDb &db = placesDb();
+    if (!db.loaded || db.places.isEmpty() || canonBook <= 0 || chapter <= 0)
+        return html;
+    static const QRegularExpression reTag(QStringLiteral("<[^>]*>"));
+    static const QRegularExpression reTok(
+        QString::fromUtf8(R"([А-Яа-яЁёA-Za-z]+(?:-[А-Яа-яЁёA-Za-z]+)*)"),
+        QRegularExpression::UseUnicodePropertiesOption);
+    static const QRegularExpression reVerseDiv(
+        QStringLiteral("<div[^>]*\\bid\\s*=\\s*['\"]v(\\d+)['\"]"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    QString out;
+    out.reserve(html.size() + html.size() / 8);
+    int curVerse = 0;
+    bool inAnchor = false;
+    int pos = 0;
+
+    auto appendText = [&](const QString &text) {
+        if (text.isEmpty())
+            return;
+        if (inAnchor || curVerse <= 0) {
+            out += text;
+            return;
+        }
+        const int vkey = placeVerseKey(canonBook, chapter, curVerse);
+        struct Tok {
+            QString s;
+            int start = 0;
+            int end = 0;
+        };
+        QVector<Tok> toks;
+        auto ti = reTok.globalMatch(text);
+        while (ti.hasNext()) {
+            const auto m = ti.next();
+            toks.append({m.captured(0), int(m.capturedStart(0)), int(m.capturedEnd(0))});
+        }
+        int p = 0;
+        for (int i = 0; i < toks.size();) {
+            int placeId = -1;
+            int used = 0;
+            for (int n = 3; n >= 1; --n) {
+                if (i + n > toks.size())
+                    continue;
+                if (n > 1) {
+                    bool joined = true;
+                    for (int k = 1; k < n; ++k) {
+                        if (toks[i + k].start - toks[i + k - 1].end != 1) {
+                            joined = false;
+                            break;
+                        }
+                    }
+                    if (!joined)
+                        continue;
+                }
+                QString cand = toks[i].s;
+                for (int k = 1; k < n; ++k)
+                    cand += QLatin1Char(' ') + toks[i + k].s;
+                const auto fit = db.formToIds.constFind(cand.toLower());
+                if (fit == db.formToIds.constEnd())
+                    continue;
+                for (int id : fit.value()) {
+                    if (db.places[id].verses.contains(vkey)) {
+                        placeId = id;
+                        used = n;
+                        break;
+                    }
+                }
+                // Стих может отсутствовать в открытом списке (например, 2Тим 3:11 для Антиохии).
+                // Тогда ссылку даём, только если форма уникальна для одного места,
+                // слово с заглавной буквы и достаточно длинное, чтобы не ловить обычные слова.
+                if (placeId < 0 && fit.value().size() == 1 && toks[i].s.size() >= 5
+                    && toks[i].s.at(0).isUpper()) {
+                    placeId = fit.value().first();
+                    used = n;
+                }
+                if (placeId >= 0)
+                    break;
+            }
+            if (placeId < 0) {
+                ++i;
+                continue;
+            }
+            const int start = toks[i].start;
+            const int end = toks[i + used - 1].end;
+            out += text.mid(p, start - p);
+            const QString shown = text.mid(start, end - start);
+            const QString tip = QString::fromUtf8("Место: %1").arg(db.places[placeId].name);
+            out += QStringLiteral(
+                       "<a href='place:%1' style='color:#2c1810;text-decoration:underline;' title='%2'>%3</a>")
+                       .arg(placeId)
+                       .arg(tip.toHtmlEscaped(), shown);
+            p = end;
+            i += used;
+        }
+        out += text.mid(p);
+    };
+
+    auto it = reTag.globalMatch(html);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        const int tagStart = int(m.capturedStart(0));
+        appendText(html.mid(pos, tagStart - pos));
+        const QString tag = m.captured(0);
+        out += tag;
+        const auto vm = reVerseDiv.match(tag);
+        if (vm.hasMatch()) {
+            curVerse = vm.captured(1).toInt();
+        }
+        const QString low = tag.toLower();
+        const bool wasAnchor = inAnchor;
+        if (low.startsWith(QLatin1String("<a ")) || low.startsWith(QLatin1String("<a>")))
+            inAnchor = true;
+        else if (low.startsWith(QLatin1String("</a")))
+            inAnchor = false;
+        pos = int(m.capturedEnd(0));
+    }
+    appendText(html.mid(pos));
+    return out;
 }
 
 void BibleView::loadChapter()
@@ -5977,6 +6897,14 @@ void BibleView::loadChapter()
         html.replace(re2, QStringLiteral("href=\"mbible:\\1/\\2/\\3\""));
     }
 
+    // Географические названия (города, реки, села…) — кликабельны в Синодальном переводе.
+    // Ссылки делаем всегда, а кнопка-глобус только включает/выключает подчёркивание и клик
+    // (так переключение не перерисовывает главу и текст не «дёргается»).
+    if (synodalLike && !html.isEmpty() && m_currentBook > 0 && m_currentChapter > 0) {
+        const int canonBook = m_module ? m_module->canonicalBookNumber(m_currentBook) : m_currentBook;
+        html = linkifyPlaces(html, canonBook, m_currentChapter);
+    }
+
     // В заголовке главы показываем полное название книги, а не сокращение из поля выбора.
     QString bookTitle = m_bookCombo ? m_bookCombo->currentText() : QString();
     if (m_bookCombo) {
@@ -5987,38 +6915,6 @@ void BibleView::loadChapter()
         if (!full.isEmpty())
             bookTitle = full;
     }
-    // Маркеры «Карты» рядом с лупой: для стихов, у которых есть карты/атласы.
-    if (!isDictionary && m_currentBook > 0 && m_currentChapter > 0) {
-        const int canonBook = m_module ? m_module->canonicalBookNumber(m_currentBook) : m_currentBook;
-        const QSet<int> vmap = versesWithMapsForChapter(m_currentBook, m_currentChapter, canonBook);
-        if (!vmap.isEmpty()) {
-            static const QRegularExpression reLupa(
-                QStringLiteral("<a href='verseact:(\\d+):(\\d+):(\\d+)'[^>]*><img[^>]*/></a>"));
-            QString out = html;
-            int pos = 0;
-            QRegularExpressionMatchIterator it = reLupa.globalMatch(html);
-            // collect replacements
-            QVector<QPair<int,int>> spans;
-            QVector<QString> repls;
-            while (it.hasNext()) {
-                const auto mm = it.next();
-                const int b = mm.captured(1).toInt();
-                const int c = mm.captured(2).toInt();
-                const int v = mm.captured(3).toInt();
-                if (b != m_currentBook || c != m_currentChapter || !vmap.contains(v))
-                    continue;
-                spans.append({mm.capturedStart(0), mm.capturedLength(0)});
-                repls.append(mm.captured(0) +
-                    QStringLiteral("<a href='atlasact:%1:%2:%3' style='color:#8a5a2b;text-decoration:none;"
-                                   "font-size:1.1em;margin-left:2px;vertical-align:middle;' "
-                                   "title='Карты и атласы'>🗺</a>").arg(b).arg(c).arg(v));
-            }
-            for (int i = spans.size() - 1; i >= 0; --i)
-                out.replace(spans[i].first, spans[i].second, repls[i]);
-            html = out;
-        }
-    }
-
     if (html.isEmpty()) {
         setBrowserHtml(m_textView, QString::fromUtf8(
             "<p style='color:#666'>Нет текста для %1, глава %2.</p>")
@@ -6064,6 +6960,7 @@ void BibleView::loadChapter()
             .arg(centerHtml);
 
         setBrowserHtml(m_textView, header + html + footer);
+        applyPlacesLinkStyle(m_showPlaces);
         m_textView->moveCursor(QTextCursor::Start);
     }
     // При setModule/goTo (m_blockSettingsSave) не синхронизируем соседей —
@@ -6475,11 +7372,10 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
         menu.setAttribute(Qt::WA_TranslucentBackground);
         menu.setStyleSheet(Theme::instance().menuStyleSheet());
         QAction *actCompare = menu.addAction(makeMenuCompareIcon(), QString::fromUtf8("Сравнить переводы"));
-        QAction *actParallels = menu.addAction(makeMenuParallelsIcon(), QString::fromUtf8("Параллельные места"));
-        QAction *actCopy = menu.addAction(makeMenuCopyIcon(), QString::fromUtf8("Копировать стих"));
-        QAction *actBookmark = menu.addAction(makeMenuBookmarkIcon(), QString::fromUtf8("В закладки"));
         QAction *actComment = menu.addAction(makeMenuCommentIcon(), QString::fromUtf8("Комментарии и толкования"));
-        QAction *actMaps = menu.addAction(makeMenuCommentIcon(), QString::fromUtf8("Карты и атласы"));
+        QAction *actParallels = menu.addAction(makeMenuParallelsIcon(), QString::fromUtf8("Параллельные места"));
+        QAction *actBookmark = menu.addAction(makeMenuBookmarkIcon(), QString::fromUtf8("В закладки"));
+        QAction *actCopy = menu.addAction(makeMenuCopyIcon(), QString::fromUtf8("Копировать стих"));
 
         QAction *chosen = menu.exec(globalPos);
         if (!chosen)
@@ -6790,11 +7686,146 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
             m_wordWindow->raise();
             m_wordWindow->activateWindow();
         }
-        if (chosen == actMaps) {
-            showMapsForVerse(book, chapter, verse);
-            return;
-        }
     });
+}
+
+// Карточка места из уже загруженных данных. Строится быстро, на любом потоке.
+// dictPending=true — статьи карт и словарей ещё ищутся, эти секции не выводятся.
+// Порядок: данные OpenBible/Wikidata → карты → статьи из модулей.
+static QString buildPlaceCardHtml(const PlaceEntry &e, const QString &mapsHtml,
+                                  const QString &dict, bool dictPending)
+{
+    QString html;
+    QString title = e.name.toHtmlEscaped();
+    if (!e.alt.isEmpty()) {
+        title += QStringLiteral(" <span style='font-weight:400;color:#ead7b6;font-size:0.9em;'>(%1)</span>")
+                     .arg(e.alt.join(QStringLiteral(", ")).toHtmlEscaped());
+    }
+    html += QStringLiteral(
+                "<div class='dict-hero'><div class='dict-hero-top'>"
+                "<span class='dict-strong'>%1</span></div></div>")
+                .arg(title);
+    html += QStringLiteral("<div class='article-body'>");
+    if (!e.desc.isEmpty())
+        html += QStringLiteral("<p style='margin:0 0 0.5em 0;'>%1</p>").arg(e.desc.toHtmlEscaped());
+    QString certRu;
+    if (e.certainty == QLatin1String("sure"))
+        certRu = QString::fromUtf8("местоположение определено уверенно");
+    else if (e.certainty == QLatin1String("likely"))
+        certRu = QString::fromUtf8("местоположение определено вероятно");
+    else if (e.certainty == QLatin1String("unsure"))
+        certRu = QString::fromUtf8("местоположение спорное");
+    else if (e.certainty == QLatin1String("region"))
+        certRu = QString::fromUtf8("область (не один город)");
+    QStringList facts;
+    if (!certRu.isEmpty())
+        facts << QString::fromUtf8("<b>Точность:</b> %1").arg(certRu.toHtmlEscaped());
+    if (!e.site.isEmpty())
+        facts << QString::fromUtf8("<b>Современное место:</b> %1").arg(e.site.toHtmlEscaped());
+    if (e.hasCoords)
+        facts << QString::fromUtf8("<b>Координаты:</b> %1, %2")
+                     .arg(QString::number(e.lat, 'f', 4), QString::number(e.lon, 'f', 4));
+    facts << QString::fromUtf8("<b>Упоминаний в Библии:</b> %1").arg(e.verses.size());
+    html += QStringLiteral("<p style='margin:0.4em 0;color:#4a3a28;'>%1</p>")
+                .arg(facts.join(QStringLiteral("<br/>")));
+    // Ссылки на стихи, где упоминается место
+    if (!e.verses.isEmpty()) {
+        QVector<int> keys;
+        keys.reserve(e.verses.size());
+        for (int key : e.verses)
+            keys.append(key);
+        std::sort(keys.begin(), keys.end());
+        QStringList links;
+        const int kMax = 60;
+        int shown = 0;
+        for (int key : keys) {
+            const int canon = key / 1000000;
+            const int ch = (key / 1000) % 1000;
+            const int v = key % 1000;
+            QString abbr = Module::bookAbbr(canon);
+            if (abbr.isEmpty())
+                abbr = QString::number(canon);
+            links << QStringLiteral(
+                         "<a href='synref://verse?b=%1&c=%2&v=%3&v2=%3' "
+                         "style='color:#6b3a1a;font-weight:600;text-decoration:underline;'>%4</a>")
+                         .arg(canon).arg(ch).arg(v)
+                         .arg(QStringLiteral("%1 %2:%3").arg(abbr).arg(ch).arg(v).toHtmlEscaped());
+            if (++shown >= kMax)
+                break;
+        }
+        QString tail;
+        if (e.verses.size() > shown)
+            tail = QString::fromUtf8(" … и ещё %1").arg(e.verses.size() - shown);
+        html += QStringLiteral(
+                    "<p style='margin:0.6em 0;font-size:0.95em;'><b>Стихи:</b> %1%2</p>")
+                    .arg(links.join(QStringLiteral(", ")), tail);
+    }
+    html += QStringLiteral(
+                "<div style='margin-top:0.5em;color:#8a7a68;font-size:0.8em;'>"
+                "Источники: OpenBible.info Bible Geocoding (CC BY 4.0), Wikidata (CC0)</div>");
+    html += QStringLiteral("</div>");
+    if (dictPending)
+        return html;
+    // Карты и атласы из загруженных модулей — сразу после данных о месте.
+    if (!mapsHtml.isEmpty()) {
+        html += QStringLiteral(
+                    "<div style='margin:18px 0 10px 0;border-top:2px solid #c4b090;"
+                    "padding-top:10px;font-weight:700;color:#2c1810;'>Карты</div>");
+        html += mapsHtml;
+    }
+    // Статьи из загруженных словарей и энциклопедий
+    if (!dict.isEmpty()) {
+        html += QStringLiteral(
+                    "<div style='margin:18px 0 10px 0;border-top:2px solid #c4b090;"
+                    "padding-top:10px;font-weight:700;color:#2c1810;'>Из загруженных модулей</div>");
+        html += dict;
+    } else if (mapsHtml.isEmpty()) {
+        html += QStringLiteral(
+                    "<p style='color:#666;font-size:12px;margin-top:12px;'>"
+                    "В загруженных словарях и энциклопедиях статьи об этом месте не найдено.</p>");
+    }
+    return html;
+}
+
+void BibleView::showPlaceInfo(int placeId)
+{
+    PlacesDb &db = placesDb();
+    if (placeId < 0 || placeId >= db.places.size())
+        return;
+    const PlaceEntry e = db.places[placeId];
+    // Карточка показывается сразу, без заглушки «Идёт поиск…».
+    showWordInfo(buildPlaceCardHtml(e, QString(), QString(), true));
+    // Карты и статьи из словарей ищем в фоне и дописываем, если окно ещё на этой карточке.
+    const int lookupId = m_wordWindow ? m_wordWindow->beginPendingLookup() : 0;
+    QPointer<BibleView> self(this);
+    QThread *worker = QThread::create([self, e, lookupId]() {
+        QString mapsHtml;
+        QString dict;
+        QStringList names;
+        names << e.name;
+        names += e.alt;
+        for (const QString &nm : names) {
+            if (mapsHtml.isEmpty())
+                mapsHtml = Module::lookupInMaps(nm);
+            if (dict.isEmpty())
+                dict = Module::lookupInDictionariesNoMaps(nm);
+            if (!mapsHtml.isEmpty() && !dict.isEmpty())
+                break;
+        }
+        if (!self)
+            return;
+        const QString outHtml = buildPlaceCardHtml(e, mapsHtml, dict, false);
+        QMetaObject::invokeMethod(self.data(), [self, outHtml, lookupId]() {
+            if (!self)
+                return;
+            if (!self->m_wordWindow || !self->m_wordWindow->consumePendingLookup(lookupId))
+                return;
+            self->showWordInfo(outHtml, true);
+        }, Qt::QueuedConnection);
+    });
+    QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    // Низкий приоритет: фоновая работа не должна подвешивать окно.
+    worker->start(QThread::LowPriority);
 }
 
 void BibleView::showMapsForVerse(int book, int chapter, int verse)
@@ -6977,6 +8008,33 @@ void BibleView::onAnchorClicked(const QUrl &url)
                 showParagraphAnalysis(b, c, vFrom, vTo > 0 ? vTo : vFrom);
         }
         return;
+    }
+
+    // Географическое место: place:<id> → справка о месте + статьи из загруженных модулей
+    if (!m_showPlaces && (url.scheme().compare(QLatin1String("place"), Qt::CaseInsensitive) == 0
+                          || url.toString().startsWith(QLatin1String("place:"), Qt::CaseInsensitive))) {
+        return;
+    }
+    {
+        const QString s = url.toString();
+        QString payload;
+        if (url.scheme().toLower() == QLatin1String("place")) {
+            payload = s.mid(QStringLiteral("place:").size());
+            if (payload.startsWith(QLatin1String("//")))
+                payload = payload.mid(2);
+        } else if (s.startsWith(QLatin1String("place:"), Qt::CaseInsensitive)) {
+            payload = s.mid(6);
+        }
+        payload = payload.trimmed();
+        if (payload.startsWith(QLatin1Char('/')))
+            payload = payload.mid(1);
+        payload = payload.section(QLatin1Char('/'), 0, 0).section(QLatin1Char(':'), 0, 0).section(QLatin1Char('?'), 0, 0);
+        bool ok = false;
+        const int placeId = payload.toInt(&ok);
+        if (ok) {
+            showPlaceInfo(placeId);
+            return;
+        }
     }
 
     // Маркер карт: atlasact:book:chapter:verse → открывает «Карты и атласы»
@@ -7896,11 +8954,6 @@ void BibleView::showWordInfo(const QString &html, bool replaceCurrent)
         if (!docTitle.isEmpty())
             m_wordWindow->setDocTitle(docTitle);
     }
-    // Сначала текст, потом показ — без чёрного пустого кадра
-    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-    m_wordWindow->show();
-    m_wordWindow->raise();
-    m_wordWindow->activateWindow();
 }
 
 void BibleView::addHistoryEntry(int book, int chapter, int verse)

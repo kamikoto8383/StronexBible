@@ -1,6 +1,11 @@
 #include <algorithm>
 #include "Module.h"
 #include <QRegularExpression>
+#include <QImageReader>
+#include <QImage>
+#include <QPainter>
+#include <QPainterPath>
+#include <QCryptographicHash>
 #include <QSqlQuery>
 #include <QHash>
 #include <QCoreApplication>
@@ -706,6 +711,65 @@ QStringList Module::bookNames() const
 static QString sanitizeDictionaryHtml(QString html);
 static QString localizeDictionaryImages(QString html, const QString &moduleDir);
 static QString flattenDictionaryDivs(QString html);
+static QString formatDictionaryMedia(QString html);
+
+QSet<int> Module::verseNumbersInChapter(int book, int chapter) const
+{
+    QSet<int> result;
+    if (!openDatabase())
+        return result;
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral(
+        "SELECT verse FROM verses WHERE book = ? AND chapter = ? "
+        "AND trim(COALESCE(text, '')) <> ''"));
+    query.addBindValue(book);
+    query.addBindValue(chapter);
+    if (query.exec()) {
+        while (query.next())
+            result.insert(query.value(0).toInt());
+    }
+    // Диапазоны стихов (комментарии/карты, заданные диапазоном)
+    QSqlQuery ranges(m_db);
+    ranges.prepare(QStringLiteral(
+        "SELECT chapter_from, verse_from, chapter_to, verse_to FROM verse_ranges "
+        "WHERE book = ? "
+        "AND ((chapter_from < ?) OR (chapter_from = ? AND 1 <= verse_to)) "
+        "AND ((chapter_to > ?) OR (chapter_to = ? AND verse_to >= 1))"));
+    ranges.addBindValue(book);
+    ranges.addBindValue(chapter);
+    ranges.addBindValue(chapter);
+    ranges.addBindValue(chapter);
+    ranges.addBindValue(chapter);
+    if (ranges.exec()) {
+        while (ranges.next()) {
+            const int cf = ranges.value(0).toInt();
+            const int vf = ranges.value(1).toInt();
+            const int ct = ranges.value(2).toInt();
+            const int vt = ranges.value(3).toInt();
+            if (cf > chapter || ct < chapter)
+                continue;
+            const int from = (cf == chapter) ? vf : 1;
+            const int to = (ct == chapter) ? vt : qMax(vt, 200);
+            for (int v = from; v <= to && v <= 200; ++v)
+                result.insert(v);
+        }
+    }
+    return result;
+}
+
+QString Module::rawVerseText(int book, int chapter, int verse) const
+{
+    if (!openDatabase())
+        return {};
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral("SELECT text FROM verses WHERE book = ? AND chapter = ? AND verse = ?"));
+    query.addBindValue(book);
+    query.addBindValue(chapter);
+    query.addBindValue(verse);
+    if (query.exec() && query.next())
+        return query.value(0).toString();
+    return {};
+}
 
 QString Module::getVerseText(int book, int chapter, int verse) const
 {
@@ -757,6 +821,7 @@ QString Module::getVerseText(int book, int chapter, int verse) const
         result = sanitizeDictionaryHtml(result);
         result = localizeDictionaryImages(result, m_path);
         result = flattenDictionaryDivs(result);
+        result = formatDictionaryMedia(result);
     }
     return result;
 }
@@ -2136,6 +2201,324 @@ static QString flattenDictionaryDivs(QString html)
     return html.trimmed();
 }
 
+// Ссылка на полноразмерный просмотр карты в окне справки: mapview:<base64>.
+// Внутри — путь к исходному изображению, название места для подсветки и подпись.
+static QString encodeMapViewHref(const QString &imagePath, const QString &highlight,
+                                 const QString &caption)
+{
+    const QString payload = imagePath + QChar(0x1f) + highlight + QChar(0x1f) + caption;
+    const QByteArray b64 = payload.toUtf8().toBase64(QByteArray::Base64UrlEncoding
+                                                   | QByteArray::OmitTrailingEquals);
+    return QStringLiteral("mapview:") + QString::fromLatin1(b64);
+}
+
+/** Миниатюра карты с подсвеченной меткой выбранного места.
+ *  Результат кладётся в кеш (картинки не меняются), чтобы не перерисовывать каждый раз. */
+static QString highlightedMapThumbnail(const QString &imagePath, const MapArea &area,
+                                       int targetW, int targetH)
+{
+    if (imagePath.isEmpty() || targetW <= 0 || targetH <= 0)
+        return {};
+    const QFileInfo fi(imagePath);
+    if (!fi.exists())
+        return {};
+
+    const QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                             + QStringLiteral("/map_cache");
+    QDir().mkpath(cacheDir);
+    // Кеш миниатюр не должен расти бесконечно: один раз за запуск чистим старые.
+    {
+        static QMutex trimMutex;
+        static bool trimmed = false;
+        if (!trimmed) {
+            QMutexLocker lock(&trimMutex);
+            if (!trimmed) {
+                trimmed = true;
+                const QFileInfoList files =
+                    QDir(cacheDir).entryInfoList(QDir::Files, QDir::Time | QDir::Reversed);
+                qint64 total = 0;
+                for (const QFileInfo &f : files)
+                    total += f.size();
+                const qint64 kMaxTotal = 150LL * 1024 * 1024;
+                const qint64 kKeepTotal = 100LL * 1024 * 1024;
+                if (total > kMaxTotal) {
+                    for (const QFileInfo &f : files) {
+                        if (total <= kKeepTotal)
+                            break;
+                        total -= f.size();
+                        QFile::remove(f.absoluteFilePath());
+                    }
+                }
+            }
+        }
+    }
+    const QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9")
+                            .arg(imagePath, area.shape)
+                            .arg(area.rect.x(), 0, 'f', 1)
+                            .arg(area.rect.y(), 0, 'f', 1)
+                            .arg(area.rect.width(), 0, 'f', 1)
+                            .arg(area.rect.height(), 0, 'f', 1)
+                            .arg(targetW)
+                            .arg(targetH)
+                            .arg(fi.lastModified().toMSecsSinceEpoch());
+    const QString hash = QString::fromLatin1(
+        QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Md5).toHex());
+    const QString outPath = cacheDir + QLatin1Char('/') + hash + QStringLiteral(".jpg");
+    if (QFileInfo::exists(outPath) && QFileInfo(outPath).size() > 0)
+        return outPath;
+
+    QImageReader reader(imagePath);
+    reader.setAutoTransform(true);
+    const QSize srcSize = reader.size();
+    if (!srcSize.isValid() || srcSize.isEmpty())
+        return {};
+    // Декодируем JPEG сразу в нужном размере — быстрее и меньше памяти.
+    reader.setScaledSize(QSize(targetW, targetH));
+    QImage img = reader.read();
+    if (img.isNull())
+        return {};
+    if (img.size() != QSize(targetW, targetH))
+        img = img.scaled(targetW, targetH, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    img = img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const qreal sx = qreal(targetW) / qreal(srcSize.width());
+    const qreal sy = qreal(targetH) / qreal(srcSize.height());
+    const QColor fill(198, 40, 40, 80);
+    const QColor ring(198, 40, 40);
+    const QColor halo(255, 255, 255, 235);
+    if (area.isCircle()) {
+        const QPointF c(area.center.x() * sx, area.center.y() * sy);
+        const qreal r = qMax<qreal>(9.0, area.radius * qMin(sx, sy) * 2.2);
+        p.setBrush(fill);
+        p.setPen(QPen(halo, 3.5));
+        p.drawEllipse(c, r, r);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(ring, 2.2));
+        p.drawEllipse(c, r, r);
+        p.setBrush(ring);
+        p.setPen(Qt::NoPen);
+        p.drawEllipse(c, 2.2, 2.2);
+    } else {
+        QRectF r(area.rect.x() * sx, area.rect.y() * sy,
+                 area.rect.width() * sx, area.rect.height() * sy);
+        if (r.width() < 12.0)
+            r.adjust(-6.0, 0.0, 6.0, 0.0);
+        if (r.height() < 12.0)
+            r.adjust(0.0, -6.0, 0.0, 6.0);
+        r.adjust(-2.5, -2.5, 2.5, 2.5);
+        QPainterPath path;
+        path.addRoundedRect(r, qMin<qreal>(7.0, qMin(r.width(), r.height()) / 2.0),
+                            qMin<qreal>(7.0, qMin(r.width(), r.height()) / 2.0));
+        p.setBrush(fill);
+        p.setPen(QPen(halo, 3.5));
+        p.drawPath(path);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(ring, 2.2));
+        p.drawPath(path);
+    }
+    p.end();
+
+    const QString tmp = outPath + QStringLiteral(".%1.tmp").arg(QUuid::createUuid().toString(QUuid::Id128));
+    if (!img.save(tmp, "JPG", 90)) {
+        if (QFile::exists(tmp))
+            QFile::remove(tmp);
+        return {};
+    }
+    if (QFile::exists(outPath))
+        QFile::remove(outPath);
+    if (!QFile::rename(tmp, outPath)) {
+        QFile::remove(tmp);
+        return {};
+    }
+    return outPath;
+}
+
+// Картинки в статье словаря/атласа оформляются как отдельные блоки по центру:
+// вписанный размер, аккуратные отступы, подпись (ссылка .inscr) под картинкой.
+// Служебные маркеры мест из атласов (<span class="place">) убираем, а место,
+// к которому относится карта, запоминаем: оно подсвечивается на миниатюре,
+// а клик по картинке открывает полноразмерную карту с масштабом и метками.
+static QString formatDictionaryMedia(QString html)
+{
+    if (!html.contains(QLatin1String("<img"), Qt::CaseInsensitive))
+        return html;
+
+    static const QRegularExpression rePlace(
+        QStringLiteral("<span\\b[^>]*class\\s*=\\s*['\"][^'\"]*\\bplace\\b[^'\"]*['\"][^>]*>.*?</span>"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression reDataId(
+        QStringLiteral("\\bdata-id\\s*=\\s*(['\"])(.*?)\\1"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    {
+        // Невидимая метка \x01место\x02, чтобы сопоставить span с ближайшей картинкой.
+        QString out;
+        int pos = 0;
+        auto it = rePlace.globalMatch(html);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            out += html.mid(pos, int(m.capturedStart()) - pos);
+            const auto dm = reDataId.match(m.captured(0));
+            if (dm.hasMatch() && !dm.captured(2).trimmed().isEmpty())
+                out += QChar(0x1) + dm.captured(2).trimmed() + QChar(0x2);
+            pos = int(m.capturedEnd());
+        }
+        out += html.mid(pos);
+        html = out;
+    }
+    static const QRegularExpression reHidden(
+        QStringLiteral("<span\\b[^>]*style\\s*=\\s*['\"][^'\"]*display\\s*:\\s*none[^'\"]*['\"][^>]*>.*?</span>"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    html.remove(reHidden);
+
+    static const QRegularExpression reImg(
+        QStringLiteral("<img\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression reSrc(
+        QStringLiteral("\\bsrc\\s*=\\s*([\"'])(.*?)\\1"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression reCaption(
+        QStringLiteral("^\\s*(?:<br\\s*/?>\\s*)*(<a\\b[^>]*class\\s*=\\s*['\"][^'\"]*\\binscr\\b[^'\"]*['\"][^>]*>.*?</a>)"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression reTrailBr(
+        QStringLiteral("(?:\\s|<br\\s*/?>)+$"), QRegularExpression::CaseInsensitiveOption);
+
+    const int kMaxW = 640;
+    const int kMaxH = 560;
+    QString out;
+    int pos = 0;
+    auto it = reImg.globalMatch(html);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        QString before = html.mid(pos, int(m.capturedStart()) - pos);
+        // Место, к которому относится эта карта (из span.place перед картинкой).
+        QString placeName;
+        {
+            const int p2 = before.lastIndexOf(QChar(0x2));
+            if (p2 >= 0) {
+                const int p1 = before.lastIndexOf(QChar(0x1), p2);
+                if (p1 >= 0) {
+                    placeName = before.mid(p1 + 1, p2 - p1 - 1).trimmed();
+                    before.remove(p1, p2 - p1 + 1);
+                }
+            }
+            before.remove(QChar(0x1));
+            before.remove(QChar(0x2));
+        }
+        before.remove(reTrailBr);
+        out += before;
+        pos = int(m.capturedEnd());
+
+        const QString tag = m.captured(0);
+        const auto sm = reSrc.match(tag);
+        const QString src = sm.hasMatch() ? sm.captured(2).trimmed() : QString();
+        // Подпись под картинкой (ссылка на статью карты)
+        QString caption;
+        const auto cm = reCaption.match(html.mid(pos));
+        if (cm.hasMatch()) {
+            caption = cm.captured(1);
+            pos += int(cm.capturedLength());
+        }
+
+        int w = 0;
+        int h = 0;
+        QString localPath;
+        if (src.startsWith(QLatin1String("file://"), Qt::CaseInsensitive)) {
+            localPath = QUrl(src).toLocalFile();
+            QImageReader reader(localPath);
+            reader.setAutoTransform(true);
+            const QSize sz = reader.size();
+            if (sz.isValid()) {
+                w = sz.width();
+                h = sz.height();
+            }
+        }
+        if (w > 0 && h > 0) {
+            if (w > kMaxW) {
+                h = qMax(1, int(qint64(h) * kMaxW / w));
+                w = kMaxW;
+            }
+            if (h > kMaxH) {
+                w = qMax(1, int(qint64(w) * kMaxH / h));
+                h = kMaxH;
+            }
+
+            // Если карта известна в таблицах maps/areas, а место — на ней,
+            // рисуем подсвеченную метку на миниатюре.
+            QString displaySrc = src.toHtmlEscaped();
+            const MapInfo mapInfo = localPath.isEmpty()
+                                                ? MapInfo()
+                                                : Module::mapInfoForImage(localPath);
+            if (!placeName.isEmpty() && mapInfo.isValid()) {
+                if (const MapArea *area = mapInfo.findArea(placeName)) {
+                    const QString thumb = highlightedMapThumbnail(localPath, *area, w, h);
+                    if (!thumb.isEmpty()) {
+                        displaySrc = QUrl::fromLocalFile(thumb).toString(QUrl::FullyEncoded)
+                                         .toHtmlEscaped();
+                    }
+                }
+            }
+
+            // Картинка кликабельна: открывает полноразмерную карту с масштабом,
+            // перетаскиванием и подсвеченной меткой выбранного места.
+            QString imgHtml = QStringLiteral("<img src=\"%1\" width=\"%2\" height=\"%3\" />")
+                                  .arg(displaySrc).arg(w).arg(h);
+            if (!localPath.isEmpty()) {
+                QString captionPlain = caption;
+                static const QRegularExpression reTags(QStringLiteral("<[^>]*>"));
+                captionPlain.remove(reTags);
+                captionPlain = captionPlain.simplified();
+                const QString href = encodeMapViewHref(localPath, placeName, captionPlain);
+                imgHtml = QStringLiteral(
+                    "<a href=\"%1\" title=\"%2\" style=\"text-decoration:none;\">%3</a>")
+                    .arg(href)
+                    .arg(QString::fromUtf8("Открыть карту в полном размере").toHtmlEscaped(),
+                         imgHtml);
+            }
+            // line-height:1 обязателен: иначе Qt умножает высоту строки с картинкой
+            // на line-height тела (1.66) и под картинкой появляется пустота.
+            out += QStringLiteral("<p align=\"center\" style=\"margin:14px 0 %1px 0;line-height:1;\">")
+                       .arg(caption.isEmpty() ? 16 : 3);
+            out += imgHtml;
+            out += QStringLiteral("</p>");
+            if (!caption.isEmpty()) {
+                if (!localPath.isEmpty()) {
+                    caption += QStringLiteral(
+                        " <span style=\"color:#9b8a74;font-size:0.92em;\">· открыть крупно</span>");
+                }
+                out += QStringLiteral(
+                    "<p align=\"center\" style=\"margin:0 0 18px 0;line-height:1.35;"
+                    "font-size:0.88em;color:#5a4a3a;\">%1</p>").arg(caption);
+            }
+        } else {
+            out += tag;
+            if (!caption.isEmpty())
+                out += QStringLiteral("<br/>") + caption;
+        }
+        while (pos < html.size()) {
+            const QChar c = html.at(pos);
+            if (c.isSpace()) {
+                ++pos;
+                continue;
+            }
+            if (html.mid(pos, 4).compare(QLatin1String("<br/"), Qt::CaseInsensitive) == 0
+                || html.mid(pos, 3).compare(QLatin1String("<br"), Qt::CaseInsensitive) == 0) {
+                const int gt = html.indexOf(QLatin1Char('>'), pos);
+                if (gt > pos && gt - pos < 8) {
+                    pos = gt + 1;
+                    continue;
+                }
+            }
+            break;
+        }
+    }
+    QString tail = html.mid(pos);
+    tail.remove(QChar(0x1));
+    tail.remove(QChar(0x2));
+    out += tail;
+    return out.trimmed();
+}
+
 int Module::canonicalBookNumber(int bookId) const
 {
     if (bookId >= 1 && bookId <= 66) {
@@ -2209,6 +2592,7 @@ QString Module::getChapterText(int book, int chapter, const QString &highlightQu
             article = sanitizeDictionaryHtml(article);
             article = localizeDictionaryImages(article, m_path);
             article = flattenDictionaryDivs(article);
+            article = formatDictionaryMedia(article);
             out += QStringLiteral("<div id='v%1' style='margin:0 0 1.1em 0;'>%2</div>")
                        .arg(v).arg(article);
         }
@@ -3621,6 +4005,7 @@ struct DictionaryModuleCandidate {
     QString name;
     QString type;
     int rank = 0;
+    bool isMap = false; // модуль карт или атласа (kind=map/atlas)
 };
 
 static int dictionaryRankForName(const QString &name)
@@ -3721,6 +4106,191 @@ static QSqlDatabase keptModuleDb(const QString &dbPath, const char *prefix)
     return db;
 }
 
+// ─────────────── Метки карт (maps/areas модулей-атласов) ───────────────
+
+static QString mapTagAttr(const QString &tag, const QString &name)
+{
+    const QRegularExpression re(
+        QStringLiteral("\\b%1\\s*=\\s*(['\"])(.*?)\\1")
+            .arg(QRegularExpression::escape(name)),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    const auto m = re.match(tag);
+    return m.hasMatch() ? m.captured(2).trimmed() : QString();
+}
+
+static QString normalizeMapPlaceName(QString s)
+{
+    s = s.trimmed().toLower();
+    s.replace(QChar(0x00A0), QLatin1Char(' '));
+    static const QRegularExpression reParen(QStringLiteral("\\s*\\([^)]*\\)"));
+    s.remove(reParen);
+    const int comma = s.indexOf(QLatin1Char(','));
+    if (comma > 0)
+        s = s.left(comma);
+    return s.simplified();
+}
+
+static QVector<MapArea> parseMapAreas(const QString &html)
+{
+    QVector<MapArea> out;
+    static const QRegularExpression reArea(
+        QStringLiteral("<area\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+    auto it = reArea.globalMatch(html);
+    while (it.hasNext()) {
+        const QString tag = it.next().captured(0);
+        MapArea a;
+        a.shape = mapTagAttr(tag, QStringLiteral("shape")).toLower();
+        a.title = mapTagAttr(tag, QStringLiteral("title"));
+        if (a.title.isEmpty())
+            a.title = mapTagAttr(tag, QStringLiteral("id"));
+        QString href = mapTagAttr(tag, QStringLiteral("href"));
+        if (href.startsWith(QLatin1String("S:"), Qt::CaseInsensitive)
+            || href.startsWith(QLatin1String("s:"), Qt::CaseInsensitive))
+            href = href.mid(2);
+        a.topic = QUrl::fromPercentEncoding(href.toUtf8()).trimmed();
+        if (a.topic.isEmpty())
+            a.topic = a.title;
+        if (a.title.isEmpty())
+            a.title = a.topic;
+        if (a.title.isEmpty())
+            continue;
+
+        const QStringList sv = mapTagAttr(tag, QStringLiteral("coords"))
+                                   .split(QLatin1Char(','), Qt::SkipEmptyParts);
+        QVector<qreal> v;
+        v.reserve(sv.size());
+        for (const QString &s : sv) {
+            bool ok = false;
+            const qreal d = s.trimmed().toDouble(&ok);
+            if (ok)
+                v.append(d);
+        }
+        if (a.shape == QLatin1String("circle") && v.size() >= 3) {
+            a.center = QPointF(v[0], v[1]);
+            a.radius = v[2];
+            a.rect = QRectF(v[0] - v[2], v[1] - v[2], v[2] * 2, v[2] * 2);
+        } else if (a.shape == QLatin1String("rect") && v.size() >= 4) {
+            const qreal x1 = qMin(v[0], v[2]);
+            const qreal y1 = qMin(v[1], v[3]);
+            const qreal x2 = qMax(v[0], v[2]);
+            const qreal y2 = qMax(v[1], v[3]);
+            a.rect = QRectF(QPointF(x1, y1), QPointF(x2, y2));
+            a.center = a.rect.center();
+        } else if (a.shape == QLatin1String("poly") && v.size() >= 6) {
+            const int n = v.size() - (v.size() % 2);
+            for (int i = 0; i < n; i += 2)
+                a.polygon << QPointF(v[i], v[i + 1]);
+            a.rect = a.polygon.boundingRect();
+            a.center = a.rect.center();
+        } else if (v.size() >= 2) {
+            // Старые карты: shape="0" или без shape — координаты точки.
+            a.shape = QStringLiteral("circle");
+            a.center = QPointF(v[0], v[1]);
+            a.radius = 10.0;
+            a.rect = QRectF(v[0] - 10.0, v[1] - 10.0, 20.0, 20.0);
+        } else {
+            continue;
+        }
+        out.append(a);
+    }
+    return out;
+}
+
+const MapArea *MapInfo::findArea(const QString &nameIn) const
+{
+    const QString name = nameIn.trimmed();
+    if (name.isEmpty())
+        return nullptr;
+    for (const MapArea &a : areas) {
+        if (a.title.compare(name, Qt::CaseInsensitive) == 0
+            || a.topic.compare(name, Qt::CaseInsensitive) == 0)
+            return &a;
+    }
+    const QString norm = normalizeMapPlaceName(name);
+    if (norm.isEmpty())
+        return nullptr;
+    const MapArea *found = nullptr;
+    for (const MapArea &a : areas) {
+        if (normalizeMapPlaceName(a.title) == norm
+            || normalizeMapPlaceName(a.topic) == norm) {
+            if (found)
+                return nullptr; // неоднозначно — не подсвечиваем наугад
+            found = &a;
+        }
+    }
+    return found;
+}
+
+MapInfo Module::mapInfoForImage(const QString &imagePathIn)
+{
+    MapInfo info;
+    if (imagePathIn.isEmpty())
+        return info;
+    const QString imagePath = QDir::cleanPath(imagePathIn);
+    const QFileInfo fi(imagePath);
+    if (!fi.exists())
+        return info;
+    const QDir imagesDir = fi.absoluteDir();
+    if (imagesDir.dirName().compare(QLatin1String("images"), Qt::CaseInsensitive) != 0)
+        return info;
+    QDir moduleDir = imagesDir;
+    if (!moduleDir.cdUp())
+        return info;
+    const QString dbPath = moduleDir.absoluteFilePath(QStringLiteral("data.sqlite"));
+    if (!QFile::exists(dbPath))
+        return info;
+    const QSqlDatabase db = keptModuleDb(dbPath, "map_keep");
+    if (!db.isOpen())
+        return info;
+
+    const QString base = fi.completeBaseName();
+    QString mapId;
+    QString pageId;
+    QString mapHtml;
+    {
+        QSqlQuery q(db);
+        if (!q.exec(QStringLiteral("SELECT id, page_id, html FROM maps")))
+            return info;
+        while (q.next()) {
+            const QString id = q.value(0).toString();
+            if (id == base + QLatin1String("-map") || id == base) {
+                mapId = id;
+                pageId = q.value(1).toString();
+                mapHtml = q.value(2).toString();
+                break;
+            }
+        }
+    }
+    if (mapId.isEmpty())
+        return info;
+
+    QVector<MapArea> areas = parseMapAreas(mapHtml);
+    if (areas.isEmpty()) {
+        QSqlQuery q(db);
+        q.prepare(QStringLiteral("SELECT html FROM areas WHERE map_id = ?"));
+        q.addBindValue(mapId);
+        if (q.exec()) {
+            QString all;
+            while (q.next())
+                all += q.value(0).toString();
+            areas = parseMapAreas(all);
+        }
+    }
+
+    QString title = pageId.trimmed();
+    while (!title.isEmpty()
+           && (title.startsWith(QLatin1Char('#')) || title.startsWith(QLatin1Char(' '))))
+        title.remove(0, 1);
+
+    QImageReader reader(imagePath);
+    reader.setAutoTransform(true);
+    info.mapId = mapId;
+    info.title = title.simplified();
+    info.imageSize = reader.size();
+    info.areas = areas;
+    return info;
+}
+
 static QHash<QString, QString> &dictLookupCache()
 {
     static QHash<QString, QString> c;
@@ -3758,6 +4328,7 @@ static QVector<DictionaryModuleCandidate> dictionaryModuleCandidates()
             const QJsonObject obj = doc.object();
             const QString name = obj.value(QStringLiteral("name")).toString();
             const QString type = obj.value(QStringLiteral("type")).toString().toLower();
+            const QString kind = obj.value(QStringLiteral("kind")).toString().toLower();
             if (isInterlinearOrBibleModule(name, type))
                 continue;
             // Симфонии и конкордансы — это списки мест, а не словарные статьи.
@@ -3791,6 +4362,8 @@ static QVector<DictionaryModuleCandidate> dictionaryModuleCandidates()
             c.name = name;
             c.type = type;
             c.rank = dictionaryRankForName(name);
+            c.isMap = kind == QLatin1String("map") || kind == QLatin1String("atlas")
+                      || type == QLatin1String("map") || type == QLatin1String("atlas");
             out.append(c);
         }
     }
@@ -4159,13 +4732,15 @@ static QString dictionaryCognatesHtml(QSqlDatabase &db, const QString &topic)
         .arg(prefix, links.join(QStringLiteral(", ")));
 }
 
-QString Module::lookupInDictionaries(const QString &topicIn)
+// kindMode: 0 — все модули, 1 — только карты и атласы, 2 — все, кроме карт и атласов.
+static QString lookupInDictionariesImpl(const QString &topicIn, int kindMode)
 {
     const QStringList variants = dictionaryTopicVariants(topicIn);
     if (variants.isEmpty())
         return {};
 
-    const QString cacheKey = QStringLiteral("D|") + variants.join(QLatin1Char(''));
+    const QString cacheKey = QStringLiteral("D%1|").arg(kindMode)
+                             + variants.join(QLatin1Char(''));
     if (dictLookupCache().contains(cacheKey))
         return dictLookupCache().value(cacheKey);
     const bool topicIsStrongEarly = !variants.isEmpty()
@@ -4178,6 +4753,10 @@ QString Module::lookupInDictionaries(const QString &topicIn)
     QString combined;
     const QVector<DictionaryModuleCandidate> candidates = dictionaryModuleCandidates();
     for (const DictionaryModuleCandidate &cand : candidates) {
+        if (kindMode == 1 && !cand.isMap)
+            continue;
+        if (kindMode == 2 && cand.isMap)
+            continue;
         const QString dbPath = cand.path + QStringLiteral("/data.sqlite");
         QString result;
         {
@@ -4234,6 +4813,7 @@ QString Module::lookupInDictionaries(const QString &topicIn)
                         QString html = sanitizeDictionaryHtml(raw);
                         html = localizeDictionaryImages(html, cand.path);
                         html = flattenDictionaryDivs(html);
+                        html = formatDictionaryMedia(html);
                         if (!html.isEmpty() && !lexeme.isEmpty()) {
                             // Лексема уже есть в шапке — убираем её повтор в начале статьи
                             const int lx = html.indexOf(lexeme);
@@ -4450,6 +5030,21 @@ QString Module::lookupInDictionaries(const QString &topicIn)
             c.remove(ord.takeFirst());
     }
     return combined;
+}
+
+QString Module::lookupInDictionaries(const QString &topic)
+{
+    return lookupInDictionariesImpl(topic, 0);
+}
+
+QString Module::lookupInMaps(const QString &topic)
+{
+    return lookupInDictionariesImpl(topic, 1);
+}
+
+QString Module::lookupInDictionariesNoMaps(const QString &topic)
+{
+    return lookupInDictionariesImpl(topic, 2);
 }
 
 

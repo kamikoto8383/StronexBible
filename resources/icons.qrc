@@ -3,5 +3,6 @@
     <file>bibleapp.png</file>
     <file>parchment.png</file>
     <file>synodal_paragraphs.txt</file>
+    <file>bible_places.json</file>
   </qresource>
 </RCC>
