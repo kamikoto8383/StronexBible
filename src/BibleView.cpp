@@ -8144,6 +8144,8 @@ void BibleView::onAnchorClicked(const QUrl &url)
                         .arg(strong.toHtmlEscaped());
                 }
                 showWordInfo(article);
+                if (m_wordWindow)
+                    m_wordWindow->setAudioForStrong(strong);
                 return;
             }
         }
