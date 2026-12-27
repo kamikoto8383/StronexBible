@@ -2616,6 +2616,7 @@ public:
                             .arg(strong.toHtmlEscaped());
                     }
                     navigateTo(QString::fromUtf8("Стронг %1").arg(strong.toUpper()), article);
+                    setAudioForStrong(strong);
                     return;
                 }
             }
@@ -8937,6 +8938,13 @@ void BibleView::showWordInfo(const QString &html, bool replaceCurrent)
             if (ml.hasMatch())
                 docTitle = QString::fromUtf8("Слово %1").arg(ml.captured(1).trimmed());
         }
+    }
+    // Озвучка Стронга должна следовать за показом статьи, а не только за кликом
+    // во внешнем тексте — иначе при навигации внутри справки аудио «залипает».
+    if (docTitle.startsWith(QString::fromUtf8("Стронг "))) {
+        const QString strongNum = docTitle.mid(QString::fromUtf8("Стронг ").size()).trimmed();
+        if (!strongNum.isEmpty())
+            m_wordWindow->setAudioForStrong(strongNum);
     }
     if (m_wordWindow->isVisible() || m_wordWindow->isNestedRequest()) {
         QString title = QString::fromUtf8("Справка");
