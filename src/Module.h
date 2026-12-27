@@ -168,6 +168,8 @@ public:
     static QString lookupInMaps(const QString &topic);
     /** Статьи о теме из словарей и энциклопедий, без модулей карт и атласов. */
     static QString lookupInDictionariesNoMaps(const QString &topic);
+    /** Сбросить кэш поиска по словарям (после смены фильтра модулей). */
+    static void clearDictionaryLookupCache();
     /** Метки и области карты по пути к её изображению (таблицы maps/areas модуля). */
     static MapInfo mapInfoForImage(const QString &imagePath);
     /** Совпадения греческого слова / номера Стронга в комментариях и лингвистических ключах. */

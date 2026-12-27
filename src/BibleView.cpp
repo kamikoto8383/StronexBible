@@ -2892,6 +2892,8 @@ public:
         m_filterEnabled.clear();
         m_filterDialogTitle.clear();
         m_sectionLoader = {};
+        m_placeFilterMode = false;
+        m_placeFilterChanged = nullptr;
         m_currentTitle = QString::fromUtf8("Справка");
         m_currentHtml = html;
         m_helpMode = false;
@@ -2918,6 +2920,8 @@ public:
         m_commentSections = sections;
         m_filterAllNames = allCategoryModules;
         m_sectionLoader = sectionLoader;
+        m_placeFilterMode = false;
+        m_placeFilterChanged = nullptr;
         loadFilterEnabledFromSettings();
         ensureSectionsForEnabled();
         rebuildCommentaryHtml();
@@ -3130,6 +3134,9 @@ public:
             return;
         }
         const QStringList saved = st.value(key).toStringList();
+        // Пустой список — пользователь сам снял все галочки, так и оставляем.
+        if (saved.isEmpty())
+            return;
         QSet<QString> known;
         for (const QString &n : m_filterAllNames)
             known.insert(n);
@@ -3183,14 +3190,39 @@ public:
             m_filterBtn->setVisible(m_helpMode); // «Фильтр» — только в справке
     }
 
+    void setMapsFilterContext(const QStringList &allNames, const std::function<void()> &onChanged)
+    {
+        m_placeFilterMode = true;
+        m_filterAllNames = allNames;
+        m_placeFilterChanged = onChanged;
+        m_filterDialogTitle = QString::fromUtf8("Фильтр — Карты и атласы");
+        m_helpMode = true;
+        loadFilterEnabledFromSettings();
+        updateFilterButtonState();
+        updateHelpButtons();
+    }
+
+    void clearMapsFilterContext()
+    {
+        m_placeFilterMode = false;
+        m_placeFilterChanged = nullptr;
+        m_filterAllNames.clear();
+        m_filterEnabled.clear();
+        m_filterDialogTitle.clear();
+        m_helpMode = false;
+        updateFilterButtonState();
+        updateHelpButtons();
+    }
+
     void updateFilterButtonState()
     {
         if (!m_filterBtn)
             return;
-        m_filterBtn->setEnabled(m_isCommentaryMode && !m_filterAllNames.isEmpty());
-        if (!m_isCommentaryMode)
+        const bool filterMode = m_isCommentaryMode || m_placeFilterMode;
+        m_filterBtn->setEnabled(filterMode && !m_filterAllNames.isEmpty());
+        if (!filterMode) {
             m_filterBtn->setText(QString::fromUtf8("Фильтр"));
-        else {
+        } else {
             const int on = m_filterEnabled.size();
             const int all = m_filterAllNames.size();
             m_filterBtn->setText(QString::fromUtf8("Фильтр (%1/%2)").arg(on).arg(all));
@@ -3232,7 +3264,7 @@ public:
 
     void showFilterMenu()
     {
-        if (!m_isCommentaryMode)
+        if (!m_isCommentaryMode && !m_placeFilterMode)
             return;
 
         QDialog dlg(this);
@@ -3325,8 +3357,13 @@ public:
                 m_filterEnabled.insert(it->text());
         }
         saveFilterEnabledToSettings();
-        ensureSectionsForEnabled();
-        rebuildCommentaryHtml();
+        Module::clearDictionaryLookupCache();
+        if (m_sectionLoader)
+            ensureSectionsForEnabled();
+        if (m_sectionLoader)
+            rebuildCommentaryHtml();
+        if (m_placeFilterChanged)
+            m_placeFilterChanged();
         updateFilterButtonState();
         applyPage();
     }
@@ -3370,6 +3407,8 @@ public:
     QStringList m_filterAllNames;
     QSet<QString> m_filterEnabled;
     QString m_filterDialogTitle;
+    bool m_placeFilterMode = false;
+    std::function<void()> m_placeFilterChanged;
     std::function<QString(const QString &)> m_sectionLoader;
     std::function<void(const QUrl &)> m_externalAnchorHandler;
     std::function<void()> m_onClosed;
@@ -4595,6 +4634,13 @@ bool BibleView::eventFilter(QObject *obj, QEvent *event)
             clearLupaMark();
             if (m_textView && !m_textView->extraSelections().isEmpty())
                 m_textView->setExtraSelections({});
+            // Сбрасываем состояние поиска, чтобы подсветка слова не возвращалась
+            // при перестройке текста (например, при смене размера шрифта).
+            ++m_searchGen;
+            m_highlightVerse = 0;
+            m_lastSearchQuery.clear();
+            m_searchWholeWord = false;
+            m_searchAllForms = false;
         }
     }
     return QWidget::eventFilter(obj, event);
@@ -5626,6 +5672,15 @@ void BibleView::setFontSize(int points)
         lbl->setText(QString::number(m_fontSize));
     // Запоминаем место в тексте, которое сейчас вверху окна: при смене
     // размера шрифта высота строк меняется, поэтому держимся за текст, а не за пиксели.
+    // Сбрасываем состояние поиска, чтобы подсветка слова не возвращалась
+    // при перестройке текста (например, при смене размера шрифта).
+    ++m_searchGen;
+    m_highlightVerse = 0;
+    m_lastSearchQuery.clear();
+    m_searchWholeWord = false;
+    m_searchAllForms = false;
+    if (m_textView)
+        m_textView->setExtraSelections({});
     int anchorPos = -1;
     int anchorY = 0;
     if (m_textView && m_textView->document() && !m_textView->document()->isEmpty()
@@ -5652,6 +5707,13 @@ void BibleView::setFontFamily(const QString &family)
         m_fontCombo->setCurrentFont(QFont(m_fontFamily));
         m_fontCombo->blockSignals(false);
     }
+    ++m_searchGen;
+    m_highlightVerse = 0;
+    m_lastSearchQuery.clear();
+    m_searchWholeWord = false;
+    m_searchAllForms = false;
+    if (m_textView)
+        m_textView->setExtraSelections({});
     int anchorPos = -1;
     int anchorY = 0;
     if (m_textView && m_textView->document() && !m_textView->document()->isEmpty()
@@ -7788,18 +7850,86 @@ static QString buildPlaceCardHtml(const PlaceEntry &e, const QString &mapsHtml,
     return html;
 }
 
+static QStringList collectMapModuleNames()
+{
+    QStringList roots;
+    roots << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/modules");
+    roots << QDir::homePath() + QStringLiteral("/.local/share/StronexBible/modules");
+    roots << QDir::homePath() + QStringLiteral("/.local/share/ModulariuM/modules");
+    roots << QDir::homePath() + QStringLiteral("/.local/share/bibleapp/modules");
+    roots << QDir::homePath() + QStringLiteral("/.config/StronexBible/modules");
+    roots << QDir::homePath() + QStringLiteral("/.config/ModulariuM/modules");
+    roots << QDir::homePath() + QStringLiteral("/.config/bibleapp/modules");
+    roots << QCoreApplication::applicationDirPath() + QStringLiteral("/../share/bibleapp/modules");
+    roots << QStringLiteral("/usr/share/bibleapp/modules");
+
+    auto isMapOrAtlas = [](const Module &mod) -> bool {
+        if (!mod.isValid())
+            return false;
+        if (mod.category() == CatMap || mod.category() == CatAtlas)
+            return true;
+        const QString tl = mod.type().toLower().trimmed();
+        const QString kl = mod.kind().toLower().trimmed();
+        const QString nl = mod.name().toLower();
+        if (tl.contains(QLatin1String("comment")) || tl.contains(QString::fromUtf8("коммент"))
+            || tl.contains(QLatin1String("exposit")) || tl.contains(QString::fromUtf8("толкован"))
+            || tl.contains(QLatin1String("dict")) || tl.contains(QLatin1String("lexicon"))
+            || tl.contains(QString::fromUtf8("словар")) || tl.contains(QLatin1String("bible"))
+            || tl == QLatin1String("text"))
+            return false;
+        if (nl.contains(QLatin1String("comment")) || nl.contains(QString::fromUtf8("коммент"))
+            || nl.contains(QLatin1String("exposit")) || nl.contains(QString::fromUtf8("толкован"))
+            || nl.contains(QLatin1String("dictionary")) || nl.contains(QString::fromUtf8("словар"))
+            || nl.contains(QLatin1String("bible")) || nl.contains(QString::fromUtf8("библи")))
+            return false;
+        if (kl == QLatin1String("map") || kl == QLatin1String("atlas"))
+            return true;
+        if (tl.contains(QLatin1String("map")) || tl.contains(QLatin1String("atlas"))
+            || tl.contains(QString::fromUtf8("карт")))
+            return true;
+        if (nl.contains(QRegularExpression(QStringLiteral("\\b(карт[аы]?|atlas|map)\\b"))))
+            return true;
+        return false;
+    };
+
+    QStringList allCategory;
+    for (const QString &root : roots) {
+        QDir dir(root);
+        if (!dir.exists())
+            continue;
+        for (const QString &folder : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            const QString path = dir.absoluteFilePath(folder);
+            Module mod(path);
+            if (!mod.isValid() || !isMapOrAtlas(mod))
+                continue;
+            const QString modName = mod.name();
+            if (allCategory.contains(modName))
+                continue;
+            allCategory.append(modName);
+        }
+    }
+    allCategory.sort(Qt::CaseInsensitive);
+    return allCategory;
+}
+
 void BibleView::showPlaceInfo(int placeId)
 {
     PlacesDb &db = placesDb();
     if (placeId < 0 || placeId >= db.places.size())
         return;
     const PlaceEntry e = db.places[placeId];
+    const QStringList mapModuleNames = collectMapModuleNames();
     // Карточка показывается сразу, без заглушки «Идёт поиск…».
     showWordInfo(buildPlaceCardHtml(e, QString(), QString(), true));
+    if (m_wordWindow)
+        m_wordWindow->setMapsFilterContext(mapModuleNames, [self = QPointer<BibleView>(this), placeId]() {
+            if (self)
+                self->showPlaceInfo(placeId);
+        });
     // Карты и статьи из словарей ищем в фоне и дописываем, если окно ещё на этой карточке.
     const int lookupId = m_wordWindow ? m_wordWindow->beginPendingLookup() : 0;
     QPointer<BibleView> self(this);
-    QThread *worker = QThread::create([self, e, lookupId]() {
+    QThread *worker = QThread::create([self, e, lookupId, mapModuleNames, placeId]() {
         QString mapsHtml;
         QString dict;
         QStringList names;
@@ -7816,12 +7946,17 @@ void BibleView::showPlaceInfo(int placeId)
         if (!self)
             return;
         const QString outHtml = buildPlaceCardHtml(e, mapsHtml, dict, false);
-        QMetaObject::invokeMethod(self.data(), [self, outHtml, lookupId]() {
+        QMetaObject::invokeMethod(self.data(), [self, outHtml, lookupId, mapModuleNames, placeId]() {
             if (!self)
                 return;
             if (!self->m_wordWindow || !self->m_wordWindow->consumePendingLookup(lookupId))
                 return;
             self->showWordInfo(outHtml, true);
+            if (self->m_wordWindow)
+                self->m_wordWindow->setMapsFilterContext(mapModuleNames, [self, placeId]() {
+                    if (self)
+                        self->showPlaceInfo(placeId);
+                });
         }, Qt::QueuedConnection);
     });
     QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
@@ -8919,6 +9054,11 @@ void BibleView::showWordInfo(const QString &html, bool replaceCurrent)
     m_wordWindow->setShowStrongNums(m_showStrongNums);
     // Из окна справки — сразу чистим HTML, если Σ выкл (не только при отрисовке)
     QString htmlOut = html;
+    // Фильтр карт имеет смысл только для карточки места.
+    if (!htmlOut.contains(QStringLiteral("OpenBible.info Bible Geocoding"))) {
+        if (m_wordWindow)
+            m_wordWindow->clearMapsFilterContext();
+    }
     if (!m_showStrongNums)
         htmlOut = stripStrongNums(htmlOut);
     // Из окна справки (клик по ссылке/греческому) — navigateTo, история «Назад» сохраняется

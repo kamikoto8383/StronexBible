@@ -26,6 +26,7 @@
 #include <QMutex>
 #include <QUuid>
 #include <QDebug>
+#include <QSettings>
 #include <QStandardPaths>
 
 Module::Module(const QString &path)
@@ -4298,6 +4299,12 @@ static QStringList &dictLookupCacheOrder()
     return o;
 }
 
+void Module::clearDictionaryLookupCache()
+{
+    dictLookupCache().clear();
+    dictLookupCacheOrder().clear();
+}
+
 static QVector<DictionaryModuleCandidate> dictionaryModuleCandidates()
 {
     static QVector<DictionaryModuleCandidate> s_cached;
@@ -4735,8 +4742,51 @@ static QString lookupInDictionariesImpl(const QString &topicIn, int kindMode)
     if (variants.isEmpty())
         return {};
 
-    const QString cacheKey = QStringLiteral("D%1|").arg(kindMode)
-                             + variants.join(QLatin1Char(''));
+    const QVector<DictionaryModuleCandidate> candidates = dictionaryModuleCandidates();
+
+    // Фильтр карт и атласов (только для kindMode == 1): учитываем сохранённый выбор.
+    QSet<QString> allowedMapNames;
+    bool hasMapFilter = (kindMode == 1);
+    if (hasMapFilter) {
+        QSettings st(QDir::homePath() + QStringLiteral("/.config/bibleapp/ui.ini"),
+                    QSettings::IniFormat);
+        st.setFallbacksEnabled(false);
+        const QString key = QStringLiteral("filter/maps/enabled");
+        QSet<QString> known;
+        for (const auto &c : candidates)
+            if (c.isMap)
+                known.insert(c.name);
+        if (st.contains(key)) {
+            const QStringList saved = st.value(key).toStringList();
+            if (saved.isEmpty()) {
+                // Пользователь снял все галочки — карт не показываем.
+            } else {
+                for (const QString &n : saved) {
+                    if (known.contains(n))
+                        allowedMapNames.insert(n);
+                }
+                if (allowedMapNames.isEmpty()) {
+                    // Старое сохранённое значение не подходит к текущему списку — все.
+                    for (const QString &n : known)
+                        allowedMapNames.insert(n);
+                }
+            }
+        } else {
+            for (const QString &n : known)
+                allowedMapNames.insert(n);
+        }
+    }
+
+    QString cacheKey = QStringLiteral("D%1|").arg(kindMode)
+                       + variants.join(QLatin1Char('\x1f'));
+    if (hasMapFilter) {
+        cacheKey += QStringLiteral("|")
+                    + [&allowedMapNames]() {
+                        QStringList l = allowedMapNames.values();
+                        l.sort(Qt::CaseInsensitive);
+                        return l;
+                    }().join(QLatin1Char(','));
+    }
     if (dictLookupCache().contains(cacheKey))
         return dictLookupCache().value(cacheKey);
     const bool topicIsStrongEarly = !variants.isEmpty()
@@ -4747,9 +4797,10 @@ static QString lookupInDictionariesImpl(const QString &topicIn, int kindMode)
     // Показываем статьи из ВСЕХ установленных словарей/лексиконов,
     // которые содержат эту тему, а не только из первого найденного.
     QString combined;
-    const QVector<DictionaryModuleCandidate> candidates = dictionaryModuleCandidates();
     for (const DictionaryModuleCandidate &cand : candidates) {
         if (kindMode == 1 && !cand.isMap)
+            continue;
+        if (hasMapFilter && !allowedMapNames.contains(cand.name))
             continue;
         if (kindMode == 2 && cand.isMap)
             continue;
