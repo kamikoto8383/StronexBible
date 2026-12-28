@@ -4174,6 +4174,22 @@ BibleView::BibleView(QWidget *parent)
     m_moduleLabel->setWordWrap(false);
     topLayout->addWidget(m_moduleLabel, 1);
 
+    // «⇄» — включить/выключить синхронизацию этого окна
+    m_syncBtn = new QPushButton(QString::fromUtf8("⇄"), topBar);
+    m_syncBtn->setFixedSize(16, 16);
+    m_syncBtn->setToolTip(QString::fromUtf8("Синхронизация этого окна с другими"));
+    m_syncBtn->setCursor(Qt::PointingHandCursor);
+    m_syncBtn->setObjectName(QStringLiteral("panelSyncBtn"));
+    m_syncBtn->setCheckable(true);
+    m_syncBtn->setChecked(true);
+    m_syncBtn->setVisible(false);
+    m_syncBtn->setEnabled(false);
+    topLayout->addWidget(m_syncBtn, 0, Qt::AlignVCenter);
+    connect(m_syncBtn, &QPushButton::toggled, this, [this](bool checked) {
+        m_syncEnabled = checked;
+        refreshSyncBtnStyle();
+    });
+
     // «+» — добавить окно справа (только на крайней панели)
     m_addBtn = new QPushButton(QString::fromUtf8("+"), topBar);
     m_addBtn->setFixedSize(22, 22);
@@ -4547,6 +4563,38 @@ void BibleView::setPanelChrome(bool canClose, bool canAdd)
     if (m_addBtn) {
         m_addBtn->setVisible(canAdd);
         m_addBtn->setEnabled(canAdd);
+    }
+    if (m_syncBtn) {
+        m_syncBtn->setVisible(canClose || canAdd);
+        m_syncBtn->setEnabled(canClose || canAdd);
+        refreshSyncBtnStyle();
+    }
+}
+
+void BibleView::setSyncEnabled(bool enabled)
+{
+    m_syncEnabled = enabled;
+    if (m_syncBtn) {
+        m_syncBtn->setChecked(enabled);
+        refreshSyncBtnStyle();
+    }
+}
+
+void BibleView::refreshSyncBtnStyle()
+{
+    if (!m_syncBtn)
+        return;
+    const bool on = m_syncBtn->isChecked();
+    if (on) {
+        m_syncBtn->setStyleSheet(QStringLiteral(
+            "QPushButton { font-size: 10px; border-radius: 4px; border: 1px solid #9a8060; "
+            "background: #6a5438; color: #f7f1e3; padding: 0px; }"
+            "QPushButton:hover { background: #7a6448; }"));
+    } else {
+        m_syncBtn->setStyleSheet(QStringLiteral(
+            "QPushButton { font-size: 10px; border-radius: 4px; border: 1px solid #6a5a48; "
+            "background: #3a2e20; color: #8a7a68; padding: 0px; }"
+            "QPushButton:hover { background: #4a3e30; }"));
     }
 }
 

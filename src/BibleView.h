@@ -82,6 +82,9 @@ public:
     void refreshHistoryList();
 
     // Синхронный скролл: доля 0.0–1.0
+    bool syncEnabled() const { return m_syncEnabled; }
+    void setSyncEnabled(bool enabled);
+    void refreshSyncBtnStyle();
     double scrollRatio() const;
     void setScrollRatio(double ratio);
     /** Верхнее видимое место: книга, глава, стих и смещение якоря в пикселях от верха окна. */
@@ -253,6 +256,8 @@ private:
     QPushButton *m_loadBtn = nullptr;
     QPushButton *m_closeBtn = nullptr;
     QPushButton *m_addBtn = nullptr;
+    QPushButton *m_syncBtn = nullptr;
+    bool m_syncEnabled = true;
     QPushButton *m_prevBtn = nullptr;
     QPushButton *m_nextBtn = nullptr;
     QPushButton *m_strongBtn = nullptr;

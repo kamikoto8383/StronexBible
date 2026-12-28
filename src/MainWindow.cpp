@@ -1154,7 +1154,7 @@ bool MainWindow::isSyncableModule(Module *mod)
 
 void MainWindow::syncScrollFrom(BibleView *source, double ratio)
 {
-    if (!m_scrollSyncEnabled || m_syncingScroll || m_syncingViews || !source)
+    if (!m_scrollSyncEnabled || m_syncingScroll || m_syncingViews || !source || !source->syncEnabled())
         return;
     Module *srcMod = source->module();
     if (!isSyncableModule(srcMod))
@@ -1178,7 +1178,7 @@ void MainWindow::syncScrollFrom(BibleView *source, double ratio)
         if (!other || other == source || !other->isVisible())
             continue;
         Module *dstMod = other->module();
-        if (!isSyncableModule(dstMod))
+        if (!isSyncableModule(dstMod) || !other->syncEnabled())
             continue;
         bool synced = false;
         if (usablePlace) {
@@ -1200,6 +1200,8 @@ void MainWindow::alignPanelToReference(BibleView *reference, BibleView *target)
     if (!reference || !target || reference == target)
         return;
     if (!isSyncableModule(reference->module()) || !isSyncableModule(target->module()))
+        return;
+    if (!reference->syncEnabled() || !target->syncEnabled())
         return;
     int srcBook = 0, srcChapter = 0, srcVerse = 0, srcOffset = 0;
     bool synced = false;
