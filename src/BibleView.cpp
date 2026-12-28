@@ -7517,19 +7517,14 @@ bool BibleView::topPlace(int *book, int *chapter, int *verse, int *offsetPx) con
                     c.setPosition(frag.position());
                     const int y = m_textView->cursorRect(c).top();
                     if (y < -1) {
-                        // Якорь выше верхнего края окна: это стих, в котором
-                        // находится верхняя строка экрана (перенесённый стих).
-                        // Запоминаем ближайший к верху такой якорь.
-                        if (prevB == 0 || y > prevY) {
-                            prevB = bb; prevC = cc; prevV = vv; prevY = y;
-                        }
+                        // Якорь выше окна — запоминаем как кандидата.
+                        prevB = bb; prevC = cc; prevV = vv; prevY = y;
                         continue;
                     }
-                    // Если у верхнего края окна есть стих, начало которого
-                    // ушло чуть выше экрана (prevB), он и есть опорный: по нему
-                    // выравниваем соседние окна. Берём его, пока он не ушёл
-                    // дальше одного экрана вверх.
-                    if (prevB > 0 && prevY > -viewH) {
+                    // У комментариев и сносок якорей в видимой области может
+                    // не быть вовсе. Тогда не улетаем к стиху далеко внизу,
+                    // а держимся за ближайший стих выше экрана.
+                    if (prevB > 0 && y > nearLimit) {
                         if (book) *book = prevB;
                         if (chapter) *chapter = prevC;
                         if (verse) *verse = prevV;
@@ -7609,6 +7604,14 @@ bool BibleView::scrollToPlace(int book, int chapter, int verse, int offsetPx)
     };
     if (loaded)
         anchor = findVerseAnchor(verse);
+    // Запоминаем стих, к которому реально привязались (может отличаться
+    // от запрошенного, если в этом переводе такого стиха нет).
+    int usedVerse = verse;
+    {
+        int bb = 0, cc = 0, vv = 0;
+        if (parseVerseAnchorName(anchor, &bb, &cc, &vv) && vv > 0)
+            usedVerse = vv;
+    }
     if (anchor.isEmpty()) {
         // Нужного места нет в загруженном окне — собираем окно вокруг него.
         m_currentBook = book;
@@ -7641,7 +7644,7 @@ bool BibleView::scrollToPlace(int book, int chapter, int verse, int offsetPx)
         scrollAnchorToTop(anchor, offsetPx);
         m_programmaticScroll = false;
     }
-    updateCurrentPlaceFromScroll(book, chapter, verse > 0 ? verse : 1, false);
+    updateCurrentPlaceFromScroll(book, chapter, usedVerse > 0 ? usedVerse : 1, false);
     return true;
 }
 
