@@ -262,42 +262,6 @@ void MainWindow::setupUi()
         openModuleManagerFor(target);
     });
 
-    // Меню «Окно» — выбор 1..4 панелей
-    auto *menuWindow = menuBar()->addMenu(QString::fromUtf8("Окно"));
-    m_windowGroup = new QActionGroup(this);
-    m_windowGroup->setExclusive(true);
-    const char *labels[MaxPanels] = {
-        "1 окно", "2 окна", "3 окна"
-    };
-    for (int i = 0; i < MaxPanels; ++i) {
-        m_windowActions[i] = menuWindow->addAction(QString::fromUtf8(labels[i]));
-        m_windowActions[i]->setCheckable(true);
-        m_windowGroup->addAction(m_windowActions[i]);
-        const int count = i + 1;
-        connect(m_windowActions[i], &QAction::triggered, this, [this, count]() {
-            setPanelCount(count);
-        });
-    }
-    if (m_windowActions[1])
-        m_windowActions[1]->setChecked(true); // по умолчанию 2
-
-    menuWindow->addSeparator();
-    m_scrollSyncAction = menuWindow->addAction(QString::fromUtf8("Синхронная прокрутка"));
-    m_scrollSyncAction->setCheckable(true);
-    m_scrollSyncAction->setChecked(m_scrollSyncEnabled);
-    m_scrollSyncAction->setToolTip(QString::fromUtf8(
-        "Одновременная прокрутка всех окон с библейским текстом, комментариями и словарями"));
-    m_scrollSyncAction->setStatusTip(m_scrollSyncAction->toolTip());
-    connect(m_scrollSyncAction, &QAction::toggled, this, [this](bool on) {
-        m_scrollSyncEnabled = on;
-        appSettings().setValue(QStringLiteral("ui/scrollSync"), on);
-        appSettings().sync();
-        if (m_statusLabel) {
-            m_statusLabel->setText(on
-                ? QString::fromUtf8("Синхронная прокрутка: включена")
-                : QString::fromUtf8("Синхронная прокрутка: выключена"));
-        }
-    });
 
     // Меню «Вид»
     auto *menuView = menuBar()->addMenu(QString::fromUtf8("Вид"));

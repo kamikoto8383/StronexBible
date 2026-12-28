@@ -4176,7 +4176,7 @@ BibleView::BibleView(QWidget *parent)
 
     // «⇄» — включить/выключить синхронизацию этого окна
     m_syncBtn = new QPushButton(QString::fromUtf8("⇄"), topBar);
-    m_syncBtn->setFixedSize(16, 16);
+    m_syncBtn->setFixedSize(22, 22);
     m_syncBtn->setToolTip(QString::fromUtf8("Синхронизация этого окна с другими"));
     m_syncBtn->setCursor(Qt::PointingHandCursor);
     m_syncBtn->setObjectName(QStringLiteral("panelSyncBtn"));
@@ -4587,12 +4587,12 @@ void BibleView::refreshSyncBtnStyle()
     const bool on = m_syncBtn->isChecked();
     if (on) {
         m_syncBtn->setStyleSheet(QStringLiteral(
-            "QPushButton { font-size: 10px; border-radius: 4px; border: 1px solid #9a8060; "
-            "background: #6a5438; color: #f7f1e3; padding: 0px; }"
-            "QPushButton:hover { background: #7a6448; }"));
+            "QPushButton { font-size: 12px; border-radius: 4px; border: 1px solid #a03030; "
+            "background: #c03030; color: #ffffff; padding: 0px; }"
+            "QPushButton:hover { background: #d04040; }"));
     } else {
         m_syncBtn->setStyleSheet(QStringLiteral(
-            "QPushButton { font-size: 10px; border-radius: 4px; border: 1px solid #6a5a48; "
+            "QPushButton { font-size: 12px; border-radius: 4px; border: 1px solid #6a5a48; "
             "background: #3a2e20; color: #8a7a68; padding: 0px; }"
             "QPushButton:hover { background: #4a3e30; }"));
     }
