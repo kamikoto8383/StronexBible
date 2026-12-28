@@ -4181,7 +4181,7 @@ BibleView::BibleView(QWidget *parent)
     m_syncBtn->setCursor(Qt::PointingHandCursor);
     m_syncBtn->setObjectName(QStringLiteral("panelSyncBtn"));
     m_syncBtn->setCheckable(true);
-    m_syncBtn->setChecked(true);
+    m_syncBtn->setChecked(false);
     m_syncBtn->setVisible(false);
     m_syncBtn->setEnabled(false);
     topLayout->addWidget(m_syncBtn, 0, Qt::AlignVCenter);
@@ -4376,8 +4376,7 @@ BibleView::BibleView(QWidget *parent)
     m_verseCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_verseCombo->setToolTip(QString::fromUtf8("Выбор стиха"));
 
-    m_fontNavLabel = makeNavLabel(QString::fromUtf8("Шрифт:"));
-    m_fontNavLabel->setToolTip(QString::fromUtf8("Размер шрифта"));
+    m_fontNavLabel = nullptr;
     auto *fontMinus = new QPushButton(QString::fromUtf8("A−"), this);
     fontMinus->setFixedWidth(32);
     fontMinus->setProperty("compact", true);
@@ -4425,8 +4424,7 @@ BibleView::BibleView(QWidget *parent)
     m_navRow1Lay->addWidget(m_chapterLabel);
     m_navRow2Lay->addWidget(m_verseNavLabel);
     m_navRow2Lay->addWidget(m_verseCombo);
-    m_navRow2Lay->addSpacing(8);
-    m_navRow2Lay->addWidget(m_fontNavLabel);
+    m_navRow2Lay->addSpacing(6);
     m_navRow2Lay->addWidget(fontBox);
     m_navRow2Lay->addStretch(1);
     m_navRow2Widget->setVisible(true);
@@ -4682,8 +4680,7 @@ void BibleView::updateNavCompactMode()
 
         m_navRow2Lay->addWidget(m_verseNavLabel);
         m_navRow2Lay->addWidget(m_verseCombo);
-        m_navRow2Lay->addSpacing(8);
-        m_navRow2Lay->addWidget(m_fontNavLabel);
+        m_navRow2Lay->addSpacing(6);
         if (fontBox)
             m_navRow2Lay->addWidget(fontBox);
         m_navRow2Lay->addStretch(1);
@@ -4700,7 +4697,6 @@ void BibleView::updateNavCompactMode()
         m_navRow1Lay->addWidget(m_verseNavLabel);
         m_navRow1Lay->addWidget(m_verseCombo);
         m_navRow1Lay->addSpacing(6);
-        m_navRow1Lay->addWidget(m_fontNavLabel);
         if (fontBox)
             m_navRow1Lay->addWidget(fontBox);
         m_navRow1Lay->addStretch(1);
@@ -6644,7 +6640,10 @@ void BibleView::syncVerseFromScroll()
     if (!topVisibleVerse(&b, &c, &v) || v <= 0)
         return;
     if (b > 0 && c > 0 && (b != m_currentBook || c != m_currentChapter)) {
+        const bool changedChapter = (b != m_currentBook || c != m_currentChapter);
         updateCurrentPlaceFromScroll(b, c, v);
+        if (changedChapter && !m_blockSettingsSave)
+            emit verseChanged(m_currentBook, m_currentChapter, m_currentVerse);
         return;
     }
     if (v == m_currentVerse)
@@ -7274,13 +7273,14 @@ bool BibleView::scrollAnchorToTop(const QString &anchorName, int yOffset)
         m_textView->scrollToAnchor(anchorName);
         return false;
     }
-    QTextCursor c(m_textView->document());
-    c.setPosition(pos);
-    const QRect r = m_textView->cursorRect(c);
+    // Сначала ставим якорь наверх через scrollToAnchor (надёжнее для
+    // дальних позиций, чем cursorRect, который может быть неточным),
+    // затем сдвигаем на yOffset.
     QScrollBar *sb = m_textView->verticalScrollBar();
     if (!sb)
         return false;
-    sb->setValue(qBound(sb->minimum(), sb->value() + r.top() - yOffset, sb->maximum()));
+    m_textView->scrollToAnchor(anchorName);
+    sb->setValue(qBound(sb->minimum(), sb->value() - yOffset, sb->maximum()));
     return true;
 }
 
@@ -7517,14 +7517,19 @@ bool BibleView::topPlace(int *book, int *chapter, int *verse, int *offsetPx) con
                     c.setPosition(frag.position());
                     const int y = m_textView->cursorRect(c).top();
                     if (y < -1) {
-                        // Якорь выше окна — запоминаем как кандидата.
-                        prevB = bb; prevC = cc; prevV = vv; prevY = y;
+                        // Якорь выше верхнего края окна: это стих, в котором
+                        // находится верхняя строка экрана (перенесённый стих).
+                        // Запоминаем ближайший к верху такой якорь.
+                        if (prevB == 0 || y > prevY) {
+                            prevB = bb; prevC = cc; prevV = vv; prevY = y;
+                        }
                         continue;
                     }
-                    // У комментариев и сносок якорей в видимой области может
-                    // не быть вовсе. Тогда не улетаем к стиху далеко внизу,
-                    // а держимся за ближайший стих выше экрана.
-                    if (prevB > 0 && y > nearLimit) {
+                    // Если у верхнего края окна есть стих, начало которого
+                    // ушло чуть выше экрана (prevB), он и есть опорный: по нему
+                    // выравниваем соседние окна. Берём его, пока он не ушёл
+                    // дальше одного экрана вверх.
+                    if (prevB > 0 && prevY > -viewH) {
                         if (book) *book = prevB;
                         if (chapter) *chapter = prevC;
                         if (verse) *verse = prevV;

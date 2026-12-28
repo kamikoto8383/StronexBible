@@ -257,7 +257,7 @@ private:
     QPushButton *m_closeBtn = nullptr;
     QPushButton *m_addBtn = nullptr;
     QPushButton *m_syncBtn = nullptr;
-    bool m_syncEnabled = true;
+    bool m_syncEnabled = false;
     QPushButton *m_prevBtn = nullptr;
     QPushButton *m_nextBtn = nullptr;
     QPushButton *m_strongBtn = nullptr;

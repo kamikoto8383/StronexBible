@@ -23,6 +23,7 @@
 #include <QDir>
 #include <QFile>
 #include <QTextStream>
+#include <QDateTime>
 #include <QSplitter>
 #include <QMessageBox>
 #include <QSplitterHandle>
@@ -1061,10 +1062,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             for (BibleView *v : m_views) {
                 if (v && (w == v || v->isAncestorOf(w))) {
                     if (!m_views.isEmpty() && v != m_views.first()) {
-                        const bool prevSyncingViews = m_syncingViews;
-                        m_syncingViews = true;
                         alignPanelToReference(m_views.first(), v);
-                        m_syncingViews = prevSyncingViews;
                     }
                     setActivePanel(v);
                     return QMainWindow::eventFilter(watched, event);
@@ -1081,6 +1079,8 @@ void MainWindow::syncOtherView(BibleView *source, int book, int chapter, int ver
     if (!m_scrollSyncEnabled)
         return;
     if (m_syncingViews || !source || book < 1 || chapter < 1)
+        return;
+    if (!source->syncEnabled())
         return;
 
     Module *srcMod = source->module();
@@ -1103,7 +1103,11 @@ void MainWindow::syncOtherView(BibleView *source, int book, int chapter, int ver
         if (other->currentBook() == dstBook && other->currentChapter() == chapter
             && other->currentVerse() == verse)
             continue;
-        other->goTo(dstBook, chapter, verse > 0 ? verse : 1);
+        int srcOffset = 0, sb = 0, sc = 0, sv = 0;
+        source->topPlace(&sb, &sc, &sv, &srcOffset);
+        const int v = (sv > 0) ? sv : (verse > 0 ? verse : 1);
+        other->goTo(dstBook, chapter, v);
+        other->scrollToPlace(dstBook, chapter, v, srcOffset);
     }
     m_syncingViews = false;
 }
@@ -1126,14 +1130,16 @@ void MainWindow::syncScrollFrom(BibleView *source, double ratio)
 
     int srcBook = 0, srcChapter = 0, srcVerse = 0, srcOffset = 0;
     const bool havePlace = source->topPlace(&srcBook, &srcChapter, &srcVerse, &srcOffset);
-    // У комментариев и сносок якорь стиха может быть далеко за экраном.
-    // Такое смещение перенести точно нельзя — синхронизируем по доле.
     int viewH = 600;
     if (QTextBrowser *tb = source->textBrowser()) {
         if (tb->viewport() && tb->viewport()->height() > 0)
             viewH = tb->viewport()->height();
     }
-    const bool usablePlace = havePlace && qAbs(srcOffset) <= qMax(120, viewH);
+    // Если якорь далеко за экраном, ставим его наверх (смещение 0),
+    // а не отказываемся от точной синхронизации.
+    int useOffset = srcOffset;
+    if (qAbs(useOffset) > viewH)
+        useOffset = 0;
 
     m_syncingScroll = true;
     const bool prevSyncingViews = m_syncingViews;
@@ -1145,10 +1151,10 @@ void MainWindow::syncScrollFrom(BibleView *source, double ratio)
         if (!isSyncableModule(dstMod) || !other->syncEnabled())
             continue;
         bool synced = false;
-        if (usablePlace) {
+        if (havePlace) {
             const int dstBook = dstMod->findBookIdMatching(srcMod, srcBook);
             if (dstBook > 0)
-                synced = other->scrollToPlace(dstBook, srcChapter, srcVerse, srcOffset);
+                synced = other->scrollToPlace(dstBook, srcChapter, srcVerse, useOffset);
         }
         if (!synced)
             other->setScrollRatio(ratio);
@@ -1165,8 +1171,8 @@ void MainWindow::alignPanelToReference(BibleView *reference, BibleView *target)
         return;
     if (!isSyncableModule(reference->module()) || !isSyncableModule(target->module()))
         return;
-    if (!reference->syncEnabled() || !target->syncEnabled())
-        return;
+    // Явный клик по панели выравнивает её к опорной независимо от
+    // состояния кнопки синхронизации: это разовое действие пользователя.
     int srcBook = 0, srcChapter = 0, srcVerse = 0, srcOffset = 0;
     bool synced = false;
     m_syncingScroll = true;
@@ -1177,11 +1183,13 @@ void MainWindow::alignPanelToReference(BibleView *reference, BibleView *target)
         if (tb->viewport() && tb->viewport()->height() > 0)
             viewH = tb->viewport()->height();
     }
-    if (reference->topPlace(&srcBook, &srcChapter, &srcVerse, &srcOffset)
-        && qAbs(srcOffset) <= qMax(120, viewH)) {
+    if (reference->topPlace(&srcBook, &srcChapter, &srcVerse, &srcOffset)) {
+        int useOffset = srcOffset;
+        if (qAbs(useOffset) > viewH)
+            useOffset = 0;
         const int dstBook = target->module()->findBookIdMatching(reference->module(), srcBook);
         if (dstBook > 0)
-            synced = target->scrollToPlace(dstBook, srcChapter, srcVerse, srcOffset);
+            synced = target->scrollToPlace(dstBook, srcChapter, srcVerse, useOffset);
     }
     if (!synced)
         target->setScrollRatio(reference->scrollRatio());
