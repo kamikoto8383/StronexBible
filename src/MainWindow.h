@@ -46,6 +46,7 @@ private slots:
     void applySystemTheme();
     void syncOtherView(BibleView *source, int book, int chapter, int verse);
     void syncScrollFrom(BibleView *source, double ratio);
+    void alignPanelToReference(BibleView *reference, BibleView *target);
     void setActivePanel(BibleView *view);
     void setPanelCount(int count);
     static bool isSyncableModule(Module *mod);

@@ -2,7 +2,6 @@
 
 #include <QAbstractScrollArea>
 #include <QCoreApplication>
-#include <QDateTime>
 #include <QEvent>
 #include <QInputDevice>
 #include <QPointingDevice>
@@ -71,16 +70,9 @@ bool TouchpadScrollFilter::eventFilter(QObject *watched, QEvent *event)
     if (we->angleDelta().isNull() && we->pixelDelta().isNull())
         return false;
 
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (m_lastWheelMs > 0 && now - m_lastWheelMs <= 30)
-        ++m_burst;
-    else
-        m_burst = 0;
-    const bool rapid = m_burst >= 2;
-    m_lastWheelMs = now;
-
-    const bool touchpad = deviceLooksLikeTouchpad(we) || rapid;
-    if (!touchpad)
+    // Быстрый поток колеса мыши — это не тачпад: его обрабатывает
+    // плавный фильтр самого поля, иначе шаг становится слишком мелким.
+    if (!deviceLooksLikeTouchpad(we))
         return false;
 
     QAbstractScrollArea *area = findScrollArea(watched);

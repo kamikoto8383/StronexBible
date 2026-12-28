@@ -3,6 +3,9 @@
 
 #include <QWidget>
 #include <QStringList>
+#include <QVector>
+#include <QPair>
+#include <QHash>
 class QHBoxLayout;
 class QResizeEvent;
 #include "Module.h"
@@ -81,6 +84,10 @@ public:
     // Синхронный скролл: доля 0.0–1.0
     double scrollRatio() const;
     void setScrollRatio(double ratio);
+    /** Верхнее видимое место: книга, глава, стих и смещение якоря в пикселях от верха окна. */
+    bool topPlace(int *book, int *chapter, int *verse, int *offsetPx) const;
+    /** Прокрутить к месту так, чтобы якорь стиха был ровно на offsetPx от верха окна. */
+    bool scrollToPlace(int book, int chapter, int verse, int offsetPx);
     QTextBrowser *textBrowser() const { return m_textView; }
 
 signals:
@@ -131,7 +138,7 @@ private slots:
     void scrollToSearchMatch(const QString &query, int verse);
     void revealParallelVerse(int book, int chapter, int verse);
     /** Фон активного стиха при лупе: бледно-оранжевый, без прыжка скролла. */
-    void markActiveVerseSoft(int verse);
+    void markActiveVerseSoft(int verse, int book = 0, int chapter = 0);
     void clearLupaMark();
     void clearSearchHighlight(bool reloadChapter = false);
     void onHistoryClicked();
@@ -152,6 +159,38 @@ private:
     void loadChapter();
     void reloadChapterPreservingScroll();
     void reloadChapterKeepingAnchor(int position, int yOffset);
+
+    struct ChapterRender {
+        QString html;
+        QString bookTitle;
+        bool hasText = false;
+        bool rawHasStrong = false;
+        bool interlinearHtml = false;
+        bool synodalLike = false;
+        bool hasParagraphs = false;
+        bool isDictionary = false;
+    };
+    bool continuousActive() const;
+    ChapterRender renderChapter(int book, int chapter, const QString &query) const;
+    QString chapterSectionHtml(int book, int chapter, const ChapterRender &r) const;
+    void loadContinuousAround(int book, int chapter, bool restoreStart = true);
+    void rebuildLoadedChapters();
+    void reloadContinuousPreservingAnchor();
+    void appendNextChapter();
+    void prependPrevChapter();
+    void trimLoadedChapters();
+    void maybeExtendChaptersOnScroll();
+    void snapToNextChapterOnScroll(bool scrolledDown);
+    void stopScrollAnimations();
+    bool nextChapterRef(int book, int chapter, int *outBook, int *outChapter) const;
+    bool prevChapterRef(int book, int chapter, int *outBook, int *outChapter) const;
+    int findAnchorPosition(const QString &anchorName) const;
+    bool scrollAnchorToTop(const QString &anchorName, int yOffset = 0);
+    void restoreAnchorAsync(const QString &anchorName, int yOffset);
+    void scrollToVerseAnchor(int book, int chapter, int verse);
+    bool topVisibleVerse(int *book, int *chapter, int *verse) const;
+    void updateCurrentPlaceFromScroll(int book, int chapter, int verse, bool record = true);
+    void invalidateAnchorCache();
     void updateFeatureButtons(bool strong, bool greek, bool paragraphs, bool lupa);
     void applyPlacesLinkStyle(bool on);
     int visibleVerseAtTop() const;
@@ -179,6 +218,15 @@ private:
     bool m_showLupa = false;
     bool m_showPlaces = true;
     int m_lupaActiveVerse = 0; // стих с бледно-оранжевым фоном после лупы
+    int m_lupaActiveBook = 0;
+    int m_lupaActiveChapter = 0;
+    QVector<QPair<int, int>> m_loadedChapters; // непрерывная лента: (книга, глава)
+    bool m_infiniteGuard = false; // защита от повторного входа при достройке ленты
+    bool m_programmaticScroll = false; // прокрутка программная — не достраивать главы
+    int m_lastScrollValue = -1; // прошлое значение скроллбара для определения направления
+    int m_scrollGen = 0; // счётчик ручных прокруток (отменяет отложенный якорь)
+    mutable QHash<QString, int> m_anchorCache;
+    mutable bool m_anchorCacheValid = false;
     QString m_lastSearchQuery;
     bool m_searchWholeWord = false;
     bool m_searchAllForms = false;

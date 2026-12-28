@@ -571,6 +571,99 @@ static void setBrowserHtml(QTextBrowser *browser, const QString &html)
                                      QVariant::fromValue(makeLupaImage(48)));
 }
 
+template <typename Fn>
+static QString replaceByRegex(const QString &input, const QRegularExpression &re, Fn fn)
+{
+    QString out;
+    out.reserve(input.size());
+    int pos = 0;
+    auto it = re.globalMatch(input);
+    while (it.hasNext()) {
+        const QRegularExpressionMatch m = it.next();
+        out += input.mid(pos, int(m.capturedStart()) - pos);
+        out += fn(m);
+        pos = int(m.capturedEnd());
+    }
+    out += input.mid(pos);
+    return out;
+}
+
+// Уникальные якоря для непрерывной ленты глав:
+//   vb<book>c<chapter>v<verse> — стих, cb<book>c<chapter> — начало главы,
+//   cfb<book>c<chapter> — подвал главы.
+static QString verseAnchorName(int book, int chapter, int verse)
+{
+    return QStringLiteral("vb%1c%2v%3").arg(book).arg(chapter).arg(verse);
+}
+
+static QString chapterStartAnchorName(int book, int chapter)
+{
+    return QStringLiteral("cb%1c%2").arg(book).arg(chapter);
+}
+
+static QString chapterFooterAnchorName(int book, int chapter)
+{
+    return QStringLiteral("cfb%1c%2").arg(book).arg(chapter);
+}
+
+static bool parseVerseAnchorName(QString name, int *book, int *chapter, int *verse)
+{
+    if (name.startsWith(QLatin1Char('#')))
+        name = name.mid(1);
+    static const QRegularExpression re(QStringLiteral("^vb(\\d+)c(\\d+)v(\\d+)$"));
+    const auto m = re.match(name);
+    if (!m.hasMatch())
+        return false;
+    if (book) *book = m.captured(1).toInt();
+    if (chapter) *chapter = m.captured(2).toInt();
+    if (verse) *verse = m.captured(3).toInt();
+    return true;
+}
+
+static bool parseChapterAnchorName(QString name, int *book, int *chapter)
+{
+    if (name.startsWith(QLatin1Char('#')))
+        name = name.mid(1);
+    static const QRegularExpression re(QStringLiteral("^cb(\\d+)c(\\d+)$"));
+    const auto m = re.match(name);
+    if (!m.hasMatch())
+        return false;
+    if (book) *book = m.captured(1).toInt();
+    if (chapter) *chapter = m.captured(2).toInt();
+    return true;
+}
+
+static QString rewriteChapterAnchors(const QString &html, int book, int chapter)
+{
+    QString out = html;
+    static const QRegularExpression reAttr(
+        QStringLiteral("((?:name|id)\\s*=\\s*['\"])v(\\d+)(['\"])"));
+    out = replaceByRegex(out, reAttr, [book, chapter](const QRegularExpressionMatch &m) {
+        return m.captured(1) + verseAnchorName(book, chapter, m.captured(2).toInt()) + m.captured(3);
+    });
+    static const QRegularExpression reHref(
+        QStringLiteral("(href\\s*=\\s*['\"])#v(\\d+)(['\"])"));
+    out = replaceByRegex(out, reHref, [book, chapter](const QRegularExpressionMatch &m) {
+        return m.captured(1) + QLatin1Char('#') + verseAnchorName(book, chapter, m.captured(2).toInt())
+               + m.captured(3);
+    });
+    static const QRegularExpression reChFooter(
+        QStringLiteral("(name\\s*=\\s*['\"])chfooter(['\"])"));
+    const QString footerName = chapterFooterAnchorName(book, chapter);
+    out = replaceByRegex(out, reChFooter, [footerName](const QRegularExpressionMatch &m) {
+        return m.captured(1) + footerName + m.captured(2);
+    });
+    // Сноски: note://n/<verse>/<marker> -> note://nb/<book>/<chapter>/<verse>/<marker>,
+    // чтобы сноска из соседней загруженной главы открывалась по своей главе.
+    static const QRegularExpression reNote(
+        QStringLiteral("(href\\s*=\\s*['\"])note://n/(\\d+)/([^'\"]*)(['\"])"));
+    out = replaceByRegex(out, reNote, [book, chapter](const QRegularExpressionMatch &m) {
+        return m.captured(1) + QStringLiteral("note://nb/%1/%2/").arg(book).arg(chapter)
+               + m.captured(2) + QLatin1Char('/') + m.captured(3) + m.captured(4);
+    });
+    return out;
+}
+
 static bool booksMatch(const QString &a, const QString &b)
 {
     if (a.isEmpty() || b.isEmpty())
@@ -4374,10 +4467,19 @@ BibleView::BibleView(QWidget *parent)
         auto *smooth = new SmoothWheelFilter(vsb, m_textView);
         m_textView->viewport()->installEventFilter(smooth);
     }
-    // Синхронный скролл
-    connect(m_textView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int) {
+    // Синхронный скролл (программную прокрутку не транслируем другим окнам)
+    connect(m_textView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+        const bool scrolledDown = (m_lastScrollValue >= 0 && value > m_lastScrollValue);
+        m_lastScrollValue = value;
+        // Программная прокрутка, перестройка документа и навигация не должны
+        // рассылать синхронизацию и запускать прилипание.
+        if (m_programmaticScroll || m_infiniteGuard || m_blockSettingsSave)
+            return;
+        ++m_scrollGen;
         emit scrollRatioChanged(scrollRatio());
         syncVerseFromScroll();
+        maybeExtendChaptersOnScroll();
+        snapToNextChapterOnScroll(scrolledDown);
     });
     connect(m_textView, &QWidget::customContextMenuRequested,
             this, &BibleView::onTextContextMenu);
@@ -5078,19 +5180,25 @@ void BibleView::revealTextSnippet(const QString &snippet)
 }
 
 
-void BibleView::markActiveVerseSoft(int verse)
+void BibleView::markActiveVerseSoft(int verse, int book, int chapter)
 {
     if (!m_textView || verse < 1)
         return;
+    if (book <= 0)
+        book = m_currentBook;
+    if (chapter <= 0)
+        chapter = m_currentChapter;
 
     m_lupaActiveVerse = verse;
+    m_lupaActiveBook = book;
+    m_lupaActiveChapter = chapter;
 
     QTextDocument *doc = m_textView->document();
     if (!doc)
         return;
 
-    const QString anchorName = QStringLiteral("v%1").arg(verse);
-    const QString nextAnchor = QStringLiteral("v%1").arg(verse + 1);
+    const QString anchorName = verseAnchorName(book, chapter, verse);
+    const QString nextAnchor = verseAnchorName(book, chapter, verse + 1);
 
     int startPos = -1;
     int endPos = -1;
@@ -5112,12 +5220,12 @@ void BibleView::markActiveVerseSoft(int verse)
             }
             const QString href = fmt.anchorHref();
             if (!href.isEmpty() && href.contains(QStringLiteral("v://"))
-                && href.endsWith(QStringLiteral("/%1").arg(verse))) {
+                && href.endsWith(QStringLiteral("/%1/%2/%3").arg(book).arg(chapter).arg(verse))) {
                 if (startPos < 0)
                     startPos = frag.position();
             }
             if (!href.isEmpty() && href.contains(QStringLiteral("v://"))
-                && href.endsWith(QStringLiteral("/%1").arg(verse + 1))) {
+                && href.endsWith(QStringLiteral("/%1/%2/%3").arg(book).arg(chapter).arg(verse + 1))) {
                 if (endPos < 0)
                     endPos = frag.position();
             }
@@ -5146,7 +5254,8 @@ void BibleView::markActiveVerseSoft(int verse)
             for (QString n : fmt.anchorNames()) {
                 if (n.startsWith(QLatin1Char('#')))
                     n = n.mid(1);
-                if (n == QLatin1String("chfooter") || n == QLatin1String("nav-footer")) {
+                if (n == chapterFooterAnchorName(book, chapter)
+                    || n == QLatin1String("nav-footer")) {
                     if (footerPos < 0)
                         footerPos = frag.position();
                 }
@@ -5190,12 +5299,10 @@ void BibleView::markActiveVerseSoft(int verse)
                 for (QString n : fmt.anchorNames()) {
                     if (n.startsWith(QLatin1Char('#')))
                         n = n.mid(1);
-                    if (n.startsWith(QLatin1Char('v')) && n != anchorName) {
-                        bool ok = false;
-                        const int vn = n.mid(1).toInt(&ok);
-                        if (ok && vn > verse)
-                            hitNext = true;
-                    }
+                    int bb = 0, cc = 0, vn2 = 0;
+                    if (parseVerseAnchorName(n, &bb, &cc, &vn2) && vn2 > verse
+                        && bb == book && cc == chapter)
+                        hitNext = true;
                 }
                 const QString href = fmt.anchorHref();
                 if (!href.isEmpty() && href.contains(QStringLiteral("v://"))) {
@@ -5230,7 +5337,7 @@ void BibleView::markActiveVerseSoft(int verse)
 
     // По одной FullWidthSelection на каждый блок — сплошная заливка без «дыр»
     // Блоки подвала (chnav) не заливаем
-        auto blockIsFooter = [](const QTextBlock &b) -> bool {
+        auto blockIsFooter = [book, chapter](const QTextBlock &b) -> bool {
         if (!b.isValid())
             return false;
         const QString t = b.text();
@@ -5251,7 +5358,8 @@ void BibleView::markActiveVerseSoft(int verse)
             for (QString n : frag.charFormat().anchorNames()) {
                 if (n.startsWith(QLatin1Char('#')))
                     n = n.mid(1);
-                if (n == QLatin1String("chfooter") || n == QLatin1String("nav-footer"))
+                if (n == chapterFooterAnchorName(book, chapter)
+                    || n == QLatin1String("nav-footer"))
                     return true;
             }
         }
@@ -5302,6 +5410,8 @@ void BibleView::clearLupaMark()
     if (m_lupaActiveVerse == 0 && !(m_textView && !m_textView->extraSelections().isEmpty()))
         return;
     m_lupaActiveVerse = 0;
+    m_lupaActiveBook = 0;
+    m_lupaActiveChapter = 0;
     if (m_textView)
         m_textView->setExtraSelections({});
 }
@@ -5316,6 +5426,8 @@ void BibleView::clearSearchHighlight(bool reloadChapter)
     m_searchAllForms = false;
     m_lupaActiveVerse = 0;
     const int keepVerse = m_currentVerse;
+    const int keepBook = m_currentBook;
+    const int keepChapter = m_currentChapter;
     int keepScroll = 0;
     if (m_textView) {
         m_textView->setExtraSelections({});
@@ -5331,20 +5443,20 @@ void BibleView::clearSearchHighlight(bool reloadChapter)
         // Вернуться к тому же месту (loadChapter ставит курсор в начало)
         const int v = keepVerse;
         const int sc = keepScroll;
-        QTimer::singleShot(0, this, [this, v, sc]() {
+        QTimer::singleShot(0, this, [this, v, sc, keepBook, keepChapter]() {
             if (!m_textView)
                 return;
             if (v > 0)
-                m_textView->scrollToAnchor(QStringLiteral("v%1").arg(v));
+                m_textView->scrollToAnchor(verseAnchorName(keepBook, keepChapter, v));
             else if (QScrollBar *sb = m_textView->verticalScrollBar())
                 sb->setValue(sc);
             m_textView->setExtraSelections({});
         });
-        QTimer::singleShot(80, this, [this, v, sc]() {
+        QTimer::singleShot(80, this, [this, v, sc, keepBook, keepChapter]() {
             if (!m_textView)
                 return;
             if (v > 0)
-                m_textView->scrollToAnchor(QStringLiteral("v%1").arg(v));
+                m_textView->scrollToAnchor(verseAnchorName(keepBook, keepChapter, v));
             else if (QScrollBar *sb = m_textView->verticalScrollBar())
                 sb->setValue(sc);
         });
@@ -5355,8 +5467,6 @@ void BibleView::clearSearchHighlight(bool reloadChapter)
 
 void BibleView::revealParallelVerse(int book, int chapter, int verse)
 {
-    Q_UNUSED(book);
-    Q_UNUSED(chapter);
     if (!m_textView || verse < 1)
         return;
 
@@ -5364,8 +5474,8 @@ void BibleView::revealParallelVerse(int book, int chapter, int verse)
     if (!doc)
         return;
 
-    const QString anchorName = QStringLiteral("v%1").arg(verse);
-    const QString nextAnchor = QStringLiteral("v%1").arg(verse + 1);
+    const QString anchorName = verseAnchorName(book, chapter, verse);
+    const QString nextAnchor = verseAnchorName(book, chapter, verse + 1);
 
     // 1) Найти позицию якоря стиха в документе (не через getVerseText — там может быть Стронг)
     int startPos = -1;
@@ -5391,7 +5501,8 @@ void BibleView::revealParallelVerse(int book, int chapter, int verse)
             for (const QString &href : fmt.anchorHref().isEmpty()
                                           ? QStringList{}
                                           : QStringList{fmt.anchorHref()}) {
-                if (href.contains(QStringLiteral("v://")) && href.endsWith(QStringLiteral("/%1").arg(verse))) {
+                if (href.contains(QStringLiteral("v://"))
+                    && href.endsWith(QStringLiteral("/%1/%2/%3").arg(book).arg(chapter).arg(verse))) {
                     if (startPos < 0)
                         startPos = frag.position();
                 }
@@ -5629,8 +5740,12 @@ void BibleView::setScrollRatio(double ratio)
     if (ratio < 0.0) ratio = 0.0;
     if (ratio > 1.0) ratio = 1.0;
     const int target = int(ratio * maxv + 0.5);
-    if (sb->value() != target)
+    if (sb->value() != target) {
+        ++m_scrollGen; // отменяем отложенное восстановление якоря
+        m_programmaticScroll = true;
         sb->setValue(target);
+        m_programmaticScroll = false;
+    }
 }
 
 void BibleView::setActiveHighlight(bool active)
@@ -5996,6 +6111,10 @@ void BibleView::setModule(Module *module, bool loadFirstChapter)
     m_blockSettingsSave = true;
 
     m_module = module;
+    m_loadedChapters.clear();
+    m_lupaActiveVerse = 0;
+    m_lupaActiveBook = 0;
+    m_lupaActiveChapter = 0;
     m_bookCombo->clear();
     ensureBookComboDelegate(m_bookCombo);
 
@@ -6128,7 +6247,7 @@ void BibleView::goToVerseAtTop(int book, int chapter, int verse)
     QTimer::singleShot(250, this, [this, v]() { scrollVerseToTop(v); });
     QTimer::singleShot(600, this, [this, v]() {
         if (readingVerse() != v)
-            m_textView->scrollToAnchor(QStringLiteral("v%1").arg(v));
+            m_textView->scrollToAnchor(verseAnchorName(m_currentBook, m_currentChapter, v));
     });
 }
 
@@ -6139,7 +6258,7 @@ void BibleView::scrollVerseToTop(int verse)
     QTextDocument *doc = m_textView->document();
     if (!doc)
         return;
-    const QString anchorName = QStringLiteral("v%1").arg(verse);
+    const QString anchorName = verseAnchorName(m_currentBook, m_currentChapter, verse);
     int pos = -1;
     for (QTextBlock block = doc->begin(); block.isValid() && pos < 0; block = block.next()) {
         for (auto it = block.begin(); !it.atEnd(); ++it) {
@@ -6170,6 +6289,7 @@ void BibleView::scrollVerseToTop(int verse)
     QScrollBar *sb = m_textView->verticalScrollBar();
     if (!sb)
         return;
+    ++m_scrollGen;
     const QRect r = m_textView->cursorRect(c);
     sb->setValue(qBound(sb->minimum(), sb->value() + r.top() - 6, sb->maximum()));
 }
@@ -6192,13 +6312,8 @@ int BibleView::readingVerse() const
             if (!fmt.isAnchor())
                 continue;
             for (QString n : fmt.anchorNames()) {
-                if (n.startsWith(QLatin1Char('#')))
-                    n = n.mid(1);
-                if (!n.startsWith(QLatin1Char('v')))
-                    continue;
-                bool ok = false;
-                const int v = n.mid(1).toInt(&ok);
-                if (!ok || v <= 0)
+                int bb = 0, cc = 0, v = 0;
+                if (!parseVerseAnchorName(n, &bb, &cc, &v) || v <= 0)
                     continue;
                 QTextCursor c(doc);
                 c.setPosition(frag.position());
@@ -6283,6 +6398,10 @@ void BibleView::onVerseChanged(int index)
 
 void BibleView::reloadChapterPreservingScroll()
 {
+    if (continuousActive()) {
+        reloadContinuousPreservingAnchor();
+        return;
+    }
     const int keepScroll = (m_textView && m_textView->verticalScrollBar())
                                ? m_textView->verticalScrollBar()->value() : 0;
     const double keepRatio = scrollRatio();
@@ -6299,7 +6418,7 @@ void BibleView::reloadChapterPreservingScroll()
             target = int(keepRatio * sb->maximum() + 0.5);
         sb->setValue(qBound(sb->minimum(), target, sb->maximum()));
         if (m_showLupa && m_lupaActiveVerse > 0)
-            markActiveVerseSoft(m_lupaActiveVerse);
+            markActiveVerseSoft(m_lupaActiveVerse, m_lupaActiveBook, m_lupaActiveChapter);
     };
     QTimer::singleShot(0, this, restore);
     QTimer::singleShot(40, this, restore);
@@ -6307,6 +6426,10 @@ void BibleView::reloadChapterPreservingScroll()
 
 void BibleView::reloadChapterKeepingAnchor(int position, int yOffset)
 {
+    if (continuousActive()) {
+        reloadContinuousPreservingAnchor();
+        return;
+    }
     const bool prev = m_blockSettingsSave;
     m_blockSettingsSave = true;
     loadChapter();
@@ -6325,7 +6448,7 @@ void BibleView::reloadChapterKeepingAnchor(int position, int yOffset)
         const int target = sb->value() + r.top() - yOffset;
         sb->setValue(qBound(sb->minimum(), target, sb->maximum()));
         if (m_showLupa && m_lupaActiveVerse > 0)
-            markActiveVerseSoft(m_lupaActiveVerse);
+            markActiveVerseSoft(m_lupaActiveVerse, m_lupaActiveBook, m_lupaActiveChapter);
     };
     QTimer::singleShot(0, this, restore);
     QTimer::singleShot(40, this, restore);
@@ -6453,44 +6576,9 @@ void BibleView::applyPlacesLinkStyle(bool on)
 
 int BibleView::visibleVerseAtTop() const
 {
-    if (!m_textView || !m_textView->document())
-        return m_currentVerse;
-    QTextDocument *doc = m_textView->document();
-    auto verseInBlock = [](const QTextBlock &b) -> int {
-        for (auto it = b.begin(); !it.atEnd(); ++it) {
-            const QTextFragment frag = it.fragment();
-            if (!frag.isValid())
-                continue;
-            const QTextCharFormat fmt = frag.charFormat();
-            if (!fmt.isAnchor())
-                continue;
-            for (QString n : fmt.anchorNames()) {
-                if (n.startsWith(QLatin1Char('#')))
-                    n = n.mid(1);
-                if (!n.startsWith(QLatin1Char('v')))
-                    continue;
-                bool ok = false;
-                const int v = n.mid(1).toInt(&ok);
-                if (ok && v > 0)
-                    return v;
-            }
-        }
-        return 0;
-    };
-    const QTextCursor top = m_textView->cursorForPosition(QPoint(2, 2));
-    const QTextBlock b = top.block();
-    if (!b.isValid())
-        return m_currentVerse;
-    for (QTextBlock cur = b; cur.isValid(); cur = cur.next()) {
-        const int v = verseInBlock(cur);
-        if (v > 0)
-            return v;
-    }
-    for (QTextBlock cur = b.previous(); cur.isValid(); cur = cur.previous()) {
-        const int v = verseInBlock(cur);
-        if (v > 0)
-            return v;
-    }
+    int b = 0, c = 0, v = 0;
+    if (topVisibleVerse(&b, &c, &v) && v > 0)
+        return v;
     return m_currentVerse;
 }
 
@@ -6498,12 +6586,20 @@ void BibleView::syncVerseFromScroll()
 {
     if (!m_verseCombo || m_verseCombo->count() == 0 || m_blockSettingsSave)
         return;
+    if (m_infiniteGuard || m_programmaticScroll)
+        return;
     if (!m_module || m_currentBook <= 0 || m_currentChapter <= 0)
         return;
     if (m_verseCombo->view() && m_verseCombo->view()->isVisible())
         return;
-    const int v = visibleVerseAtTop();
-    if (v <= 0 || v == m_currentVerse)
+    int b = 0, c = 0, v = 0;
+    if (!topVisibleVerse(&b, &c, &v) || v <= 0)
+        return;
+    if (b > 0 && c > 0 && (b != m_currentBook || c != m_currentChapter)) {
+        updateCurrentPlaceFromScroll(b, c, v);
+        return;
+    }
+    if (v == m_currentVerse)
         return;
     const int ix = m_verseCombo->findData(v);
     if (ix < 0)
@@ -6884,10 +6980,853 @@ static QString linkifyPlaces(const QString &html, int canonBook, int chapter)
     return out;
 }
 
+bool BibleView::continuousActive() const
+{
+    return m_module && m_module->isValid();
+}
+
+BibleView::ChapterRender BibleView::renderChapter(int book, int chapter, const QString &query) const
+{
+    ChapterRender r;
+    if (!m_module || book <= 0 || chapter < 0)
+        return r;
+    const QString type = m_module->type().toLower();
+    const bool isDictionary = type.contains(QLatin1String("dict"))
+                              || type.contains(QString::fromUtf8("слов"))
+                              || type.contains(QLatin1String("concord"));
+    r.isDictionary = isDictionary;
+    int limit = isDictionary ? 100 : -1;
+
+    QString html = m_module->getChapterText(book, chapter, query, limit, m_showLupa,
+                                            m_searchWholeWord, m_searchAllForms);
+    r.rawHasStrong = !isDictionary && !html.isEmpty()
+        && (html.contains(QLatin1String("w:/?s=")) || html.contains(QLatin1String("strong.local"))
+            || html.contains(QLatin1String("<S>"), Qt::CaseInsensitive));
+    r.interlinearHtml = !isDictionary && !html.isEmpty()
+        && (html.contains(QLatin1String("il-greek")) || html.contains(QLatin1String("w://word")));
+    r.synodalLike = m_module->isBibleText() && moduleLooksSynodal(m_module);
+    const QVector<QPair<int, int>> paraRanges = r.synodalLike
+        ? paragraphRangesFor(m_module, book, chapter)
+        : QVector<QPair<int, int>>();
+    if (!isDictionary && !html.isEmpty()) {
+        html = linkifyBibleRefs(html);
+        html = linkifyOrigLangWords(html);
+        if (m_showStrongNums) {
+            if (!r.interlinearHtml)
+                html = linkifyStrongNums(html);
+        } else {
+            html = stripStrongNums(html);
+        }
+        if (!m_showGreekText)
+            html = stripGreekInterlinear(html);
+        if (m_showParagraphs && r.synodalLike && !paraRanges.isEmpty())
+            html = wrapSynodalParagraphs(html, book, chapter, paraRanges);
+    }
+    r.hasParagraphs = r.synodalLike && !paraRanges.isEmpty();
+    // Ссылки MyBible B:книга глава:стих → кликабельный mbible:
+    {
+        static const QRegularExpression re1(
+            QStringLiteral("href\\s*=\\s*['\"]B:(\\d+)\\s+(\\d+):(\\d+)['\"]"),
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression re2(
+            QStringLiteral("href\\s*=\\s*['\"]B:(\\d+):(\\d+):(\\d+)['\"]"),
+            QRegularExpression::CaseInsensitiveOption);
+        html.replace(re1, QStringLiteral("href=\"mbible:\\1/\\2/\\3\""));
+        html.replace(re2, QStringLiteral("href=\"mbible:\\1/\\2/\\3\""));
+    }
+    if (r.synodalLike && !html.isEmpty()) {
+        const int canonBook = m_module->canonicalBookNumber(book);
+        html = linkifyPlaces(html, canonBook, chapter);
+    }
+    r.hasText = !html.isEmpty();
+    r.html = rewriteChapterAnchors(html, book, chapter);
+
+    QString bookTitle;
+    if (m_bookCombo) {
+        for (int i = 0; i < m_bookCombo->count(); ++i) {
+            if (m_bookCombo->itemData(i).toInt() == book) {
+                const QString full = m_bookCombo->itemData(i, Qt::UserRole + 1).toString();
+                if (!full.isEmpty())
+                    bookTitle = full;
+                break;
+            }
+        }
+    }
+    if (bookTitle.isEmpty())
+        bookTitle = m_module->bookNameById(book);
+    if (bookTitle.isEmpty())
+        bookTitle = QString::number(book);
+    r.bookTitle = bookTitle;
+    return r;
+}
+
+QString BibleView::chapterSectionHtml(int book, int chapter, const ChapterRender &r) const
+{
+    const QString chapterTitle = (chapter == 0) ? QString::fromUtf8("Введение")
+                                                : QString::number(chapter);
+    const QString headerText = r.isDictionary
+        ? r.bookTitle.toHtmlEscaped()
+        : QString::fromUtf8("%1 %2").arg(r.bookTitle.toHtmlEscaped(), chapterTitle);
+    const QString startAnchor = chapterStartAnchorName(book, chapter);
+    QString header = QString(
+        "<div style='margin:1.2em 0 0.55em 0;'>"
+        "<a name='%1'></a>"
+        "<div style='font-weight:700; font-size:1.4em; color:#2c1810; margin:0 0 0.4em 0;'>%2</div>"
+        "</div>").arg(startAnchor, headerText);
+
+    QString centerHtml;
+    if (!r.isDictionary && chapter > 0) {
+        const QString chWord = m_module ? m_module->chapterLabel(book)
+                                        : QString::fromUtf8("Глава");
+        const QString chText = QStringLiteral("%1 %2").arg(chWord).arg(chapter);
+        centerHtml = QStringLiteral(
+            "<a class='chnav' href='chnav:prev' style='color:#8a5a2b;text-decoration:none;"
+            "font-weight:700;font-size:1.1em;padding:0 10px;'>◀</a>"
+            "<span style='color:#8a7a68;font-size:0.95em;'>%1</span>"
+            "<a class='chnav' href='chnav:next' style='color:#8a5a2b;text-decoration:none;"
+            "font-weight:700;font-size:1.1em;padding:0 10px;'>▶</a>")
+            .arg(chText.toHtmlEscaped());
+    } else {
+        centerHtml = QStringLiteral(
+            "<span style='color:#8a7a68;font-size:0.95em;'>%1</span>")
+            .arg(headerText);
+    }
+    // Подвал главы больше не показываем: глава и так подписана в заголовке.
+    // Оставляем только скрытый якорь — он ограничивает заливку лупы.
+    const QString footerAnchor = chapterFooterAnchorName(book, chapter);
+    const QString footer = QStringLiteral("<a name='%1'></a>").arg(footerAnchor);
+    Q_UNUSED(centerHtml);
+
+    QString body = r.hasText
+        ? r.html
+        : QString::fromUtf8("<p style='color:#666'>Нет текста для %1, глава %2.</p>")
+              .arg(r.bookTitle.toHtmlEscaped()).arg(chapter);
+    return ensureDarkAnchorColors(header + body + footer);
+}
+
+bool BibleView::nextChapterRef(int book, int chapter, int *outBook, int *outChapter) const
+{
+    if (!m_module || !outBook || !outChapter)
+        return false;
+    const QVector<int> chapters = m_module->chapterNumbers(book);
+    const int idx = chapters.indexOf(chapter);
+    if (idx >= 0 && idx + 1 < chapters.size()) {
+        *outBook = book;
+        *outChapter = chapters.at(idx + 1);
+        return true;
+    }
+    QVector<int> books;
+    if (m_bookCombo) {
+        for (int i = 0; i < m_bookCombo->count(); ++i) {
+            const int b = m_bookCombo->itemData(i).toInt();
+            if (b > 0)
+                books.append(b);
+        }
+    }
+    if (books.isEmpty())
+        for (const auto &bi : m_module->books())
+            books.append(bi.id);
+    const int bi = books.indexOf(book);
+    for (int j = bi + 1; j >= 0 && j < books.size(); ++j) {
+        const QVector<int> nchs = m_module->chapterNumbers(books.at(j));
+        *outBook = books.at(j);
+        *outChapter = nchs.isEmpty() ? 1 : nchs.first();
+        return true;
+    }
+    return false;
+}
+
+bool BibleView::prevChapterRef(int book, int chapter, int *outBook, int *outChapter) const
+{
+    if (!m_module || !outBook || !outChapter)
+        return false;
+    const QVector<int> chapters = m_module->chapterNumbers(book);
+    const int idx = chapters.indexOf(chapter);
+    if (idx > 0) {
+        *outBook = book;
+        *outChapter = chapters.at(idx - 1);
+        return true;
+    }
+    QVector<int> books;
+    if (m_bookCombo) {
+        for (int i = 0; i < m_bookCombo->count(); ++i) {
+            const int b = m_bookCombo->itemData(i).toInt();
+            if (b > 0)
+                books.append(b);
+        }
+    }
+    if (books.isEmpty())
+        for (const auto &bi : m_module->books())
+            books.append(bi.id);
+    const int bi = books.indexOf(book);
+    for (int j = bi - 1; j >= 0 && j < books.size(); --j) {
+        const QVector<int> pchs = m_module->chapterNumbers(books.at(j));
+        *outBook = books.at(j);
+        *outChapter = pchs.isEmpty() ? 1 : pchs.last();
+        return true;
+    }
+    return false;
+}
+
+void BibleView::invalidateAnchorCache()
+{
+    m_anchorCacheValid = false;
+    m_anchorCache.clear();
+}
+
+int BibleView::findAnchorPosition(const QString &anchorName) const
+{
+    if (!m_textView || !m_textView->document() || anchorName.isEmpty())
+        return -1;
+    QTextDocument *doc = m_textView->document();
+    if (!m_anchorCacheValid) {
+        m_anchorCache.clear();
+        for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+            for (auto it = block.begin(); !it.atEnd(); ++it) {
+                const QTextFragment frag = it.fragment();
+                if (!frag.isValid())
+                    continue;
+                const QTextCharFormat fmt = frag.charFormat();
+                if (!fmt.isAnchor())
+                    continue;
+                for (QString n : fmt.anchorNames()) {
+                    if (n.startsWith(QLatin1Char('#')))
+                        n = n.mid(1);
+                    if (!n.isEmpty() && !m_anchorCache.contains(n))
+                        m_anchorCache.insert(n, frag.position());
+                }
+            }
+        }
+        m_anchorCacheValid = true;
+    }
+    return m_anchorCache.value(anchorName, -1);
+}
+
+void BibleView::stopScrollAnimations()
+{
+    if (!m_textView)
+        return;
+    QScrollBar *sb = m_textView->verticalScrollBar();
+    if (!sb)
+        return;
+    const auto anims = m_textView->findChildren<QPropertyAnimation *>();
+    for (QPropertyAnimation *a : anims) {
+        if (a->targetObject() == sb && a->state() == QAbstractAnimation::Running)
+            a->stop();
+    }
+}
+
+bool BibleView::scrollAnchorToTop(const QString &anchorName, int yOffset)
+{
+    if (!m_textView || !m_textView->document())
+        return false;
+    stopScrollAnimations();
+    const int pos = findAnchorPosition(anchorName);
+    if (pos < 0) {
+        m_textView->scrollToAnchor(anchorName);
+        return false;
+    }
+    QTextCursor c(m_textView->document());
+    c.setPosition(pos);
+    const QRect r = m_textView->cursorRect(c);
+    QScrollBar *sb = m_textView->verticalScrollBar();
+    if (!sb)
+        return false;
+    sb->setValue(qBound(sb->minimum(), sb->value() + r.top() - yOffset, sb->maximum()));
+    return true;
+}
+
+void BibleView::restoreAnchorAsync(const QString &anchorName, int yOffset)
+{
+    if (anchorName.isEmpty() || !m_textView)
+        return;
+    // Любая новая прокрутка (ручная или синхронная) и новое восстановление
+    // отменяют прежние отложенные таймеры: они не должны откатывать окно назад.
+    const int gen = ++m_scrollGen;
+    auto restore = [this, anchorName, yOffset, gen]() {
+        if (!m_textView || m_scrollGen != gen)
+            return;
+        m_programmaticScroll = true;
+        scrollAnchorToTop(anchorName, yOffset);
+        m_programmaticScroll = false;
+    };
+    m_programmaticScroll = true;
+    scrollAnchorToTop(anchorName, yOffset);
+    m_programmaticScroll = false;
+    QTimer::singleShot(0, this, restore);
+    QTimer::singleShot(40, this, restore);
+}
+
+void BibleView::scrollToVerseAnchor(int book, int chapter, int verse)
+{
+    if (verse <= 0)
+        return;
+    scrollAnchorToTop(verseAnchorName(book, chapter, verse), 6);
+}
+
+bool BibleView::topVisibleVerse(int *book, int *chapter, int *verse) const
+{
+    if (!m_textView || !m_textView->document())
+        return false;
+    auto verseInBlock = [](const QTextBlock &block, int *b, int *c, int *v) -> bool {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (!frag.isValid())
+                continue;
+            const QTextCharFormat fmt = frag.charFormat();
+            if (!fmt.isAnchor())
+                continue;
+            for (QString n : fmt.anchorNames()) {
+                int bb = 0, cc = 0, vv = 0;
+                if (parseVerseAnchorName(n, &bb, &cc, &vv) && vv > 0) {
+                    if (b) *b = bb;
+                    if (c) *c = cc;
+                    if (v) *v = vv;
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    const QTextBlock start = m_textView->cursorForPosition(QPoint(2, 2)).block();
+    if (!start.isValid())
+        return false;
+    for (QTextBlock cur = start; cur.isValid(); cur = cur.next()) {
+        if (verseInBlock(cur, book, chapter, verse))
+            return true;
+    }
+    for (QTextBlock cur = start.previous(); cur.isValid(); cur = cur.previous()) {
+        if (verseInBlock(cur, book, chapter, verse))
+            return true;
+    }
+    // В словарях/справочниках якорей стихов нет — определяем главу/раздел
+    // по ближайшему заголовку главы выше видимой области.
+    QTextDocument *doc = m_textView->document();
+    const int topPos = start.position();
+    int bestPos = -1;
+    int bestBook = 0, bestChapter = 0;
+    int firstBook = 0, firstChapter = 0;
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (!frag.isValid())
+                continue;
+            const QTextCharFormat fmt = frag.charFormat();
+            if (!fmt.isAnchor())
+                continue;
+            for (QString n : fmt.anchorNames()) {
+                int bb = 0, cc = 0;
+                if (!parseChapterAnchorName(n, &bb, &cc))
+                    continue;
+                if (firstBook == 0) {
+                    firstBook = bb;
+                    firstChapter = cc;
+                }
+                if (block.position() <= topPos) {
+                    bestPos = block.position();
+                    bestBook = bb;
+                    bestChapter = cc;
+                }
+            }
+        }
+    }
+    if (bestBook > 0) {
+        if (book) *book = bestBook;
+        if (chapter) *chapter = bestChapter;
+        if (verse) *verse = 1;
+        return true;
+    }
+    if (firstBook > 0) {
+        if (book) *book = firstBook;
+        if (chapter) *chapter = firstChapter;
+        if (verse) *verse = 1;
+        return true;
+    }
+    return false;
+}
+
+void BibleView::updateCurrentPlaceFromScroll(int book, int chapter, int verse, bool record)
+{
+    if (!m_module || book <= 0 || chapter < 0 || verse <= 0)
+        return;
+    if (book == m_currentBook && chapter == m_currentChapter) {
+        if (verse == m_currentVerse)
+            return;
+        m_currentVerse = verse;
+        if (m_verseCombo) {
+            const int ix = m_verseCombo->findData(verse);
+            if (ix >= 0) {
+                m_verseCombo->blockSignals(true);
+                m_verseCombo->setCurrentIndex(ix);
+                m_verseCombo->blockSignals(false);
+            }
+        }
+        return;
+    }
+    const bool changedChapter = (book != m_currentBook || chapter != m_currentChapter);
+    m_currentBook = book;
+    m_currentChapter = chapter;
+    if (m_bookCombo) {
+        for (int i = 0; i < m_bookCombo->count(); ++i) {
+            if (m_bookCombo->itemData(i).toInt() == book) {
+                m_bookCombo->blockSignals(true);
+                m_bookCombo->setCurrentIndex(i);
+                m_bookCombo->blockSignals(false);
+                break;
+            }
+        }
+    }
+    fillChapterCombo(book, chapter);
+    m_currentChapter = chapter;
+    fillVerseCombo(book, chapter, verse);
+    if (record && changedChapter && !m_blockSettingsSave) {
+        addHistoryEntry(book, chapter, verse);
+        savePanelState(this);
+    }
+}
+
+void BibleView::rebuildLoadedChapters()
+{
+    if (!m_module || !m_textView)
+        return;
+    invalidateAnchorCache();
+    m_lastScrollValue = -1;
+    ++m_scrollGen; // отменяем отложенные восстановления от старого документа
+    if (m_loadedChapters.isEmpty()) {
+        int pb = 0, pc = 0, nb = 0, nc = 0;
+        if (prevChapterRef(m_currentBook, m_currentChapter, &pb, &pc))
+            m_loadedChapters.append(qMakePair(pb, pc));
+        m_loadedChapters.append(qMakePair(m_currentBook, m_currentChapter));
+        if (nextChapterRef(m_currentBook, m_currentChapter, &nb, &nc))
+            m_loadedChapters.append(qMakePair(nb, nc));
+    }
+    QString docHtml;
+    ChapterRender currentRender;
+    bool haveCurrent = false;
+    for (const auto &ref : m_loadedChapters) {
+        const int b = ref.first;
+        const int c = ref.second;
+        const bool isCurrent = (b == m_currentBook && c == m_currentChapter);
+        const QString query = isCurrent ? m_lastSearchQuery : QString();
+        const ChapterRender r = renderChapter(b, c, query);
+        if (isCurrent) {
+            currentRender = r;
+            haveCurrent = true;
+        }
+        docHtml += chapterSectionHtml(b, c, r);
+    }
+    if (haveCurrent)
+        updateFeatureButtons(currentRender.rawHasStrong, currentRender.interlinearHtml,
+                             currentRender.hasParagraphs, currentRender.synodalLike);
+    m_infiniteGuard = true;
+    setBrowserHtml(m_textView, docHtml);
+    m_infiniteGuard = false;
+    applyPlacesLinkStyle(m_showPlaces);
+}
+
+void BibleView::loadContinuousAround(int book, int chapter, bool restoreStart)
+{
+    m_loadedChapters.clear();
+    int pb = 0, pc = 0, nb = 0, nc = 0;
+    if (prevChapterRef(book, chapter, &pb, &pc))
+        m_loadedChapters.append(qMakePair(pb, pc));
+    m_loadedChapters.append(qMakePair(book, chapter));
+    if (nextChapterRef(book, chapter, &nb, &nc))
+        m_loadedChapters.append(qMakePair(nb, nc));
+    rebuildLoadedChapters();
+    if (restoreStart)
+        restoreAnchorAsync(chapterStartAnchorName(book, chapter), 0);
+}
+
+bool BibleView::topPlace(int *book, int *chapter, int *verse, int *offsetPx) const
+{
+    if (!m_textView || !m_textView->document())
+        return false;
+    QTextDocument *doc = m_textView->document();
+    // Опорный якорь — первый якорь стиха, видимый у верхнего края окна.
+    // Если строка стиха перенеслась и его начало ушло за экран, берём
+    // следующий видимый стих: иначе окна с разной вёрсткой расходятся
+    // на высоту абзаца.
+    const QTextBlock startBlock = m_textView->cursorForPosition(QPoint(2, 2)).block();
+    if (startBlock.isValid()) {
+        int prevB = 0, prevC = 0, prevV = 0, prevY = 0;
+        const int viewH = (m_textView->viewport() && m_textView->viewport()->height() > 0)
+                              ? m_textView->viewport()->height() : 600;
+        const int nearLimit = qMax(120, viewH / 2);
+        for (QTextBlock blk = startBlock; blk.isValid(); blk = blk.next()) {
+            for (auto it = blk.begin(); !it.atEnd(); ++it) {
+                const QTextFragment frag = it.fragment();
+                if (!frag.isValid())
+                    continue;
+                const QTextCharFormat fmt = frag.charFormat();
+                if (!fmt.isAnchor())
+                    continue;
+                for (QString n : fmt.anchorNames()) {
+                    int bb = 0, cc = 0, vv = 0;
+                    if (!parseVerseAnchorName(n, &bb, &cc, &vv) || bb <= 0 || cc <= 0 || vv <= 0)
+                        continue;
+                    QTextCursor c(doc);
+                    c.setPosition(frag.position());
+                    const int y = m_textView->cursorRect(c).top();
+                    if (y < -1) {
+                        // Якорь выше окна — запоминаем как кандидата.
+                        prevB = bb; prevC = cc; prevV = vv; prevY = y;
+                        continue;
+                    }
+                    // У комментариев и сносок якорей в видимой области может
+                    // не быть вовсе. Тогда не улетаем к стиху далеко внизу,
+                    // а держимся за ближайший стих выше экрана.
+                    if (prevB > 0 && y > nearLimit) {
+                        if (book) *book = prevB;
+                        if (chapter) *chapter = prevC;
+                        if (verse) *verse = prevV;
+                        if (offsetPx) *offsetPx = prevY;
+                        return true;
+                    }
+                    if (book) *book = bb;
+                    if (chapter) *chapter = cc;
+                    if (verse) *verse = vv;
+                    if (offsetPx) *offsetPx = y;
+                    return true;
+                }
+            }
+        }
+        if (prevB > 0) {
+            if (book) *book = prevB;
+            if (chapter) *chapter = prevC;
+            if (verse) *verse = prevV;
+            if (offsetPx) *offsetPx = prevY;
+            return true;
+        }
+    }
+    // Запасной путь: словари и справочники без якорей стихов.
+    int b = 0, c = 0, v = 0;
+    if (!topVisibleVerse(&b, &c, &v) || b <= 0 || c < 0 || v <= 0)
+        return false;
+    int pos = findAnchorPosition(verseAnchorName(b, c, v));
+    if (pos < 0)
+        pos = findAnchorPosition(chapterStartAnchorName(b, c));
+    if (pos < 0)
+        return false;
+    QTextCursor cur(doc);
+    cur.setPosition(pos);
+    const int y = m_textView->cursorRect(cur).top();
+    if (book) *book = b;
+    if (chapter) *chapter = c;
+    if (verse) *verse = v;
+    if (offsetPx) *offsetPx = y;
+    return true;
+}
+
+bool BibleView::scrollToPlace(int book, int chapter, int verse, int offsetPx)
+{
+    if (!m_module || !m_module->isValid() || !m_textView || book <= 0 || chapter < 0)
+        return false;
+    QString anchor;
+    bool loaded = false;
+    for (const auto &ref : m_loadedChapters) {
+        if (ref.first == book && ref.second == chapter) {
+            loaded = true;
+            break;
+        }
+    }
+    // Ближайший якорь стиха в главе: в разных переводах нумерация
+    // может отличаться, а у сносок и комментариев якоря бывают не в каждом
+    // стихе. Берём ближайший существующий якорь, предпочитая предыдущий.
+    auto findVerseAnchor = [this, book, chapter](int v) -> QString {
+        if (v > 0) {
+            const QString exact = verseAnchorName(book, chapter, v);
+            if (findAnchorPosition(exact) >= 0)
+                return exact;
+            for (int d = 1; d <= 80; ++d) {
+                if (v - d >= 1) {
+                    const QString a = verseAnchorName(book, chapter, v - d);
+                    if (findAnchorPosition(a) >= 0)
+                        return a;
+                }
+                const QString b = verseAnchorName(book, chapter, v + d);
+                if (findAnchorPosition(b) >= 0)
+                    return b;
+            }
+        }
+        const QString start = chapterStartAnchorName(book, chapter);
+        if (findAnchorPosition(start) >= 0)
+            return start;
+        return QString();
+    };
+    if (loaded)
+        anchor = findVerseAnchor(verse);
+    if (anchor.isEmpty()) {
+        // Нужного места нет в загруженном окне — собираем окно вокруг него.
+        m_currentBook = book;
+        m_currentChapter = chapter;
+        if (m_bookCombo) {
+            for (int i = 0; i < m_bookCombo->count(); ++i) {
+                if (m_bookCombo->itemData(i).toInt() == book) {
+                    m_bookCombo->blockSignals(true);
+                    m_bookCombo->setCurrentIndex(i);
+                    m_bookCombo->blockSignals(false);
+                    break;
+                }
+            }
+        }
+        fillChapterCombo(book, chapter);
+        m_currentChapter = chapter;
+        m_currentVerse = verse > 0 ? verse : 1;
+        fillVerseCombo(book, chapter, m_currentVerse);
+        loadContinuousAround(book, chapter, false);
+        anchor = findVerseAnchor(verse);
+        if (anchor.isEmpty())
+            return false;
+        restoreAnchorAsync(anchor, offsetPx);
+    } else {
+        // Окно уже загружено — двигаем без перестройки документа.
+        // Отменяем возможные отложенные восстановления якоря, иначе они
+        // вернут окно назад после синхронной прокрутки.
+        ++m_scrollGen;
+        m_programmaticScroll = true;
+        scrollAnchorToTop(anchor, offsetPx);
+        m_programmaticScroll = false;
+    }
+    updateCurrentPlaceFromScroll(book, chapter, verse > 0 ? verse : 1, false);
+    return true;
+}
+
+void BibleView::reloadContinuousPreservingAnchor()
+{
+    if (!m_textView || !m_textView->document())
+        return;
+    int keepB = 0, keepC = 0, keepV = 0;
+    const bool haveAnchor = topVisibleVerse(&keepB, &keepC, &keepV) && keepV > 0;
+    int keepY = 0;
+    if (haveAnchor) {
+        const int pos = findAnchorPosition(verseAnchorName(keepB, keepC, keepV));
+        if (pos >= 0) {
+            QTextCursor c(m_textView->document());
+            c.setPosition(pos);
+            keepY = m_textView->cursorRect(c).top();
+        }
+    }
+    if (m_loadedChapters.isEmpty())
+        m_loadedChapters.append(qMakePair(m_currentBook, m_currentChapter));
+    rebuildLoadedChapters();
+    if (haveAnchor)
+        restoreAnchorAsync(verseAnchorName(keepB, keepC, keepV), keepY);
+}
+
+void BibleView::appendNextChapter()
+{
+    if (!continuousActive() || m_loadedChapters.isEmpty() || m_infiniteGuard || !m_textView)
+        return;
+    invalidateAnchorCache();
+    const QPair<int, int> lastRef = m_loadedChapters.last();
+    int nb = 0, nc = 0;
+    if (!nextChapterRef(lastRef.first, lastRef.second, &nb, &nc))
+        return;
+    const ChapterRender r = renderChapter(nb, nc, QString());
+    const QString section = chapterSectionHtml(nb, nc, r);
+    if (section.isEmpty())
+        return;
+    m_infiniteGuard = true;
+    QTextDocument *doc = m_textView->document();
+    if (doc) {
+        QTextCursor cur(doc);
+        cur.movePosition(QTextCursor::End);
+        cur.insertBlock();
+        cur.insertHtml(section);
+        m_loadedChapters.append(qMakePair(nb, nc));
+        invalidateAnchorCache();
+    }
+    m_infiniteGuard = false;
+    trimLoadedChapters();
+}
+
+void BibleView::prependPrevChapter()
+{
+    if (!continuousActive() || m_loadedChapters.isEmpty() || m_infiniteGuard || !m_textView)
+        return;
+    invalidateAnchorCache();
+    const QPair<int, int> firstRef = m_loadedChapters.first();
+    int pb = 0, pc = 0;
+    if (!prevChapterRef(firstRef.first, firstRef.second, &pb, &pc))
+        return;
+    const ChapterRender r = renderChapter(pb, pc, QString());
+    const QString section = chapterSectionHtml(pb, pc, r);
+    if (section.isEmpty())
+        return;
+    QTextDocument *doc = m_textView->document();
+    if (!doc)
+        return;
+    int keepB = 0, keepC = 0, keepV = 0;
+    const bool haveKeep = topVisibleVerse(&keepB, &keepC, &keepV) && keepV > 0;
+    int keepY = 0;
+    if (haveKeep) {
+        const int pos = findAnchorPosition(verseAnchorName(keepB, keepC, keepV));
+        if (pos >= 0) {
+            QTextCursor c(doc);
+            c.setPosition(pos);
+            keepY = m_textView->cursorRect(c).top();
+        }
+    }
+    m_infiniteGuard = true;
+    {
+        QTextCursor cur(doc);
+        cur.movePosition(QTextCursor::Start);
+        cur.insertBlock();
+        cur.movePosition(QTextCursor::Start);
+        cur.insertHtml(section);
+    }
+    m_loadedChapters.prepend(qMakePair(pb, pc));
+    invalidateAnchorCache();
+    if (haveKeep)
+        restoreAnchorAsync(verseAnchorName(keepB, keepC, keepV), keepY);
+    m_infiniteGuard = false;
+    trimLoadedChapters();
+}
+
+void BibleView::trimLoadedChapters()
+{
+    static const int kMaxLoaded = 9;
+    if (m_loadedChapters.size() <= kMaxLoaded || !m_textView)
+        return;
+    invalidateAnchorCache();
+    QTextDocument *doc = m_textView->document();
+    if (!doc)
+        return;
+    int curIdx = -1;
+    for (int i = 0; i < m_loadedChapters.size(); ++i) {
+        if (m_loadedChapters.at(i).first == m_currentBook
+            && m_loadedChapters.at(i).second == m_currentChapter) {
+            curIdx = i;
+            break;
+        }
+    }
+    if (curIdx < 0)
+        curIdx = m_loadedChapters.size() / 2;
+    while (m_loadedChapters.size() > kMaxLoaded) {
+        if (curIdx <= m_loadedChapters.size() / 2) {
+            const QPair<int, int> ref = m_loadedChapters.last();
+            const int pos = findAnchorPosition(chapterStartAnchorName(ref.first, ref.second));
+            if (pos < 0)
+                break;
+            m_infiniteGuard = true;
+            QTextCursor c(doc);
+            c.setPosition(pos);
+            c.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+            c.removeSelectedText();
+            m_loadedChapters.removeLast();
+            invalidateAnchorCache();
+            m_infiniteGuard = false;
+        } else {
+            int keepB = 0, keepC = 0, keepV = 0;
+            const bool haveKeep = topVisibleVerse(&keepB, &keepC, &keepV) && keepV > 0;
+            int keepY = 0;
+            if (haveKeep) {
+                const int kp = findAnchorPosition(verseAnchorName(keepB, keepC, keepV));
+                if (kp >= 0) {
+                    QTextCursor kc(doc);
+                    kc.setPosition(kp);
+                    keepY = m_textView->cursorRect(kc).top();
+                }
+            }
+            if (m_loadedChapters.size() < 2)
+                break;
+            m_loadedChapters.removeFirst();
+            const QPair<int, int> nextRef = m_loadedChapters.first();
+            const int nextPos = findAnchorPosition(chapterStartAnchorName(nextRef.first, nextRef.second));
+            if (nextPos <= 0)
+                break;
+            m_infiniteGuard = true;
+            QTextCursor c(doc);
+            c.setPosition(0);
+            c.setPosition(qMin(nextPos, doc->characterCount() - 1), QTextCursor::KeepAnchor);
+            c.removeSelectedText();
+            invalidateAnchorCache();
+            m_infiniteGuard = false;
+            --curIdx;
+            if (haveKeep)
+                restoreAnchorAsync(verseAnchorName(keepB, keepC, keepV), keepY);
+        }
+    }
+}
+
+void BibleView::maybeExtendChaptersOnScroll()
+{
+    if (!continuousActive() || m_infiniteGuard || m_programmaticScroll || m_blockSettingsSave)
+        return;
+    if (m_loadedChapters.isEmpty() || !m_textView)
+        return;
+    QScrollBar *sb = m_textView->verticalScrollBar();
+    if (!sb)
+        return;
+    const int maxv = sb->maximum();
+    if (maxv <= 0)
+        return;
+    const int viewH = m_textView->viewport() ? m_textView->viewport()->height() : 600;
+    const int margin = qMax(180, viewH / 2);
+    const int val = sb->value();
+    if (val >= maxv - margin)
+        appendNextChapter();
+    else if (val <= margin)
+        prependPrevChapter();
+}
+
+void BibleView::snapToNextChapterOnScroll(bool scrolledDown)
+{
+    // Только при прокрутке вниз: при движении вверх пользователь должен
+    // свободно уходить в прошлую главу, без отката назад.
+    if (!scrolledDown)
+        return;
+    if (!continuousActive() || m_infiniteGuard || m_programmaticScroll || m_blockSettingsSave)
+        return;
+    if (m_loadedChapters.isEmpty() || !m_textView || !m_textView->document())
+        return;
+    QScrollBar *sb = m_textView->verticalScrollBar();
+    if (!sb)
+        return;
+    int b = 0, c = 0, v = 0;
+    if (!topVisibleVerse(&b, &c, &v) || b <= 0 || c < 0)
+        return;
+    int nb = 0, nc = 0;
+    if (!nextChapterRef(b, c, &nb, &nc))
+        return;
+    bool loaded = false;
+    for (const auto &ref : m_loadedChapters) {
+        if (ref.first == nb && ref.second == nc) {
+            loaded = true;
+            break;
+        }
+    }
+    if (!loaded)
+        return;
+    const QString nextAnchor = chapterStartAnchorName(nb, nc);
+    const int pos = findAnchorPosition(nextAnchor);
+    if (pos < 0)
+        return;
+    QTextCursor cur(m_textView->document());
+    cur.setPosition(pos);
+    const int y = m_textView->cursorRect(cur).top();
+    const int viewH = m_textView->viewport() ? m_textView->viewport()->height() : 600;
+    // Заголовок следующей главы уже в верхней четверти окна — ставим его
+    // точно наверх, чтобы хвост прошлой главы не оставался над ним.
+    if (y <= 0 || y > qMax(40, viewH / 4))
+        return;
+    const int oldValue = sb->value();
+    ++m_scrollGen;
+    m_programmaticScroll = true;
+    scrollAnchorToTop(nextAnchor, 0);
+    m_programmaticScroll = false;
+    if (sb->value() == oldValue)
+        return;
+    emit scrollRatioChanged(scrollRatio());
+    syncVerseFromScroll();
+}
+
 void BibleView::loadChapter()
 {
 
     if (!m_module || !m_textView) return;
+    invalidateAnchorCache();
     if (m_bookCombo) {
         const int cur = m_bookCombo->currentIndex();
         const QString full = cur >= 0
@@ -6909,6 +7848,14 @@ void BibleView::loadChapter()
         updateFeatureButtons(false, false, false, false);
         return;
     }
+
+    if (continuousActive()) {
+        loadContinuousAround(m_currentBook, m_currentChapter);
+        if (!m_blockSettingsSave)
+            emit verseChanged(m_currentBook, m_currentChapter, m_currentVerse);
+        return;
+    }
+    m_loadedChapters.clear();
 
     const QString type = m_module->type().toLower();
     const bool isDictionary = type.contains(QLatin1String("dict"))
@@ -6967,6 +7914,7 @@ void BibleView::loadChapter()
         const int canonBook = m_module ? m_module->canonicalBookNumber(m_currentBook) : m_currentBook;
         html = linkifyPlaces(html, canonBook, m_currentChapter);
     }
+    html = rewriteChapterAnchors(html, m_currentBook, m_currentChapter);
 
     // В заголовке главы показываем полное название книги, а не сокращение из поля выбора.
     QString bookTitle = m_bookCombo ? m_bookCombo->currentText() : QString();
@@ -6993,9 +7941,10 @@ void BibleView::loadChapter()
                                                   chapterTitle);
         QString header = QString(
             "<div style='margin:0 0 0.55em 0;'>"
-            "<div style='font-weight:700; font-size:1.4em; color:#2c1810; margin:0 0 0.4em 0;'>%1</div>"
+            "<a name='%1'></a>"
+            "<div style='font-weight:700; font-size:1.4em; color:#2c1810; margin:0 0 0.4em 0;'>%2</div>"
             "</div>")
-                             .arg(headerText);
+                             .arg(chapterStartAnchorName(m_currentBook, m_currentChapter), headerText);
 
         // Только ◀ Глава N ▶ по центру (без «Предыдущая/Следующая»)
         QString centerHtml;
@@ -7015,12 +7964,12 @@ void BibleView::loadChapter()
                 "<span style='color:#8a7a68;font-size:0.95em;'>%1</span>")
                 .arg(headerText);
         }
-        // Якорь chfooter — граница: заливка лупы сюда не заходит
+        // Уникальный якорь подвала главы — граница: заливка лупы сюда не заходит
         QString footer = QStringLiteral(
-            "<a name='chfooter'></a>"
+            "<a name='%1'></a>"
             "<div style='margin:1.6em 0 0.4em 0; padding-top:12px; border-top:1px solid #d4c4a8;"
-            "text-align:center;'>%1</div>")
-            .arg(centerHtml);
+            "text-align:center;'>%2</div>")
+            .arg(chapterFooterAnchorName(m_currentBook, m_currentChapter), centerHtml);
 
         setBrowserHtml(m_textView, header + html + footer);
         applyPlacesLinkStyle(m_showPlaces);
@@ -7046,7 +7995,7 @@ void BibleView::scrollToSearchMatch(const QString &query, int verse)
 
     // 1) Сначала к якорю стиха
     if (verse > 0)
-        m_textView->scrollToAnchor(QStringLiteral("v%1").arg(verse));
+        m_textView->scrollToAnchor(verseAnchorName(m_currentBook, m_currentChapter, verse));
 
     QTextDocument *doc = m_textView->document();
     if (!doc)
@@ -7056,13 +8005,32 @@ void BibleView::scrollToSearchMatch(const QString &query, int verse)
     if (phrase.isEmpty())
         return;
 
+    // Ищем только в пределах текущей главы — в ленте загружено несколько глав.
+    int rangeStart = findAnchorPosition(chapterStartAnchorName(m_currentBook, m_currentChapter));
+    if (rangeStart < 0)
+        rangeStart = 0;
+    int rangeEnd = doc->characterCount();
+    if (continuousActive()) {
+        int nb = 0, nc = 0;
+        if (nextChapterRef(m_currentBook, m_currentChapter, &nb, &nc)) {
+            const int p = findAnchorPosition(chapterStartAnchorName(nb, nc));
+            if (p > rangeStart)
+                rangeEnd = p;
+        }
+    }
+
     auto findNeedle = [&](const QString &needle) -> QTextCursor {
         if (needle.isEmpty())
             return QTextCursor();
-        QTextCursor c = doc->find(needle, 0);
-        if (c.isNull())
-            c = doc->find(needle, QTextCursor(doc));
-        return c;
+        QTextCursor c = doc->find(needle, rangeStart);
+        if (!c.isNull() && c.selectionStart() < rangeEnd)
+            return c;
+        QTextCursor from(doc);
+        from.setPosition(rangeStart);
+        c = doc->find(needle, from);
+        if (!c.isNull() && c.selectionStart() < rangeEnd)
+            return c;
+        return QTextCursor();
     };
 
     // 2) Ищем целую фразу, затем отдельные слова
@@ -7404,7 +8372,7 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
             }
         }
     }
-    markActiveVerseSoft(verse);
+    markActiveVerseSoft(verse, book, chapter);
     // Снимаем нативное выделение текста (тёмный прямоугольник),
     // иначе при клике по лупе стих становится нечитаемым.
     QTimer::singleShot(0, this, [this]() {
@@ -7423,7 +8391,7 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
 
     // Меню после отпускания клика по ссылке — иначе QTextBrowser сразу закрывает popup
     QTimer::singleShot(0, this, [this, book, chapter, verse, bookName, plain, globalPos]() {
-        markActiveVerseSoft(verse);
+        markActiveVerseSoft(verse, book, chapter);
         if (m_textView) {
             QTextCursor c = m_textView->textCursor();
             c.clearSelection();
@@ -7445,13 +8413,13 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
             return;
 
         // После пункта меню — тот же мягкий фон, без жёлтого и без прыжка
-        markActiveVerseSoft(verse);
+        markActiveVerseSoft(verse, book, chapter);
         if (m_textView) {
             QTextCursor c = m_textView->textCursor();
             c.clearSelection();
             m_textView->setTextCursor(c);
         }
-        QTimer::singleShot(80, this, [this, verse]() { markActiveVerseSoft(verse); });
+        QTimer::singleShot(80, this, [this, book, chapter, verse]() { markActiveVerseSoft(verse, book, chapter); });
 
         if (chosen == actParallels) {
             showParallelsForVerse(book, chapter, verse);
@@ -7579,7 +8547,7 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
                 });
                 m_wordWindow->setOnClosed([this]() {
                     if (m_lupaActiveVerse > 0)
-                        markActiveVerseSoft(m_lupaActiveVerse);
+                        markActiveVerseSoft(m_lupaActiveVerse, m_lupaActiveBook, m_lupaActiveChapter);
                     else if (m_textView)
                         m_textView->setExtraSelections({});
                 });
@@ -7736,7 +8704,7 @@ void BibleView::showVerseMenu(int book, int chapter, int verse)
                 });
                 m_wordWindow->setOnClosed([this]() {
                     if (m_lupaActiveVerse > 0)
-                        markActiveVerseSoft(m_lupaActiveVerse);
+                        markActiveVerseSoft(m_lupaActiveVerse, m_lupaActiveBook, m_lupaActiveChapter);
                     else if (m_textView)
                         m_textView->setExtraSelections({});
                 });
@@ -8105,7 +9073,7 @@ void BibleView::showMapsForVerse(int book, int chapter, int verse)
                 });
                 m_wordWindow->setOnClosed([this]() {
                     if (m_lupaActiveVerse > 0)
-                        markActiveVerseSoft(m_lupaActiveVerse);
+                        markActiveVerseSoft(m_lupaActiveVerse, m_lupaActiveBook, m_lupaActiveChapter);
                     else if (m_textView)
                         m_textView->setExtraSelections({});
                 });
@@ -8312,15 +9280,27 @@ void BibleView::onAnchorClicked(const QUrl &url)
             if (mk.startsWith(QLatin1Char('/')))
                 mk = mk.mid(1);
             int noteVerse = 0;
-            // note://n/<стих>/<маркер> (новый формат) или note://n/<маркер>
-            if (url.host().compare(QLatin1String("n"), Qt::CaseInsensitive) == 0) {
+            int noteBook = 0;
+            int noteChapter = 0;
+            const QString noteHost = url.host().toLower();
+            // note://nb/<книга>/<глава>/<стих>/<маркер> — из ленты глав
+            if (noteHost == QLatin1String("nb")) {
+                const QStringList noteParts = mk.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+                if (noteParts.size() >= 4) {
+                    noteBook = noteParts.at(0).toInt();
+                    noteChapter = noteParts.at(1).toInt();
+                    noteVerse = noteParts.at(2).toInt();
+                    mk = noteParts.at(3);
+                }
+            } else if (noteHost == QLatin1String("n")) {
+                // note://n/<стих>/<маркер> (новый формат) или note://n/<маркер>
                 const QStringList noteParts = mk.split(QLatin1Char('/'), Qt::SkipEmptyParts);
                 if (noteParts.size() >= 2) {
                     noteVerse = noteParts.at(0).toInt();
                     mk = noteParts.at(1);
                 }
             }
-            if (mk.startsWith(QLatin1String("n/")))
+            if (noteHost != QLatin1String("nb") && mk.startsWith(QLatin1String("n/")))
                 mk = mk.mid(2);
             if (mk.isEmpty()) {
                 mk = url.host();
@@ -8343,8 +9323,8 @@ void BibleView::onAnchorClicked(const QUrl &url)
                 if (slash >= 0)
                     mk = s.mid(slash + 1);
             }
-            const int book = m_currentBook;
-            const int chapter = m_currentChapter;
+            const int book = noteBook > 0 ? noteBook : m_currentBook;
+            const int chapter = noteChapter > 0 ? noteChapter : m_currentChapter;
             int verse = noteVerse > 0 ? noteVerse : m_currentVerse;
             if (verse <= 0)
                 verse = 1;

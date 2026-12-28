@@ -754,6 +754,9 @@ void MainWindow::addPanel()
             dst->setModule(src->module());
             dst->goTo(src->currentBook(), src->currentChapter(),
                       src->currentVerse() > 0 ? src->currentVerse() : 1);
+            int sb = 0, sc = 0, sv = 0, soff = 0;
+            if (src->topPlace(&sb, &sc, &sv, &soff))
+                dst->scrollToPlace(sb, sc, sv, soff);
         }
         m_syncingViews = wasSyncing;
         setActivePanel(dst);
@@ -1093,6 +1096,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         while (w) {
             for (BibleView *v : m_views) {
                 if (v && (w == v || v->isAncestorOf(w))) {
+                    if (!m_views.isEmpty() && v != m_views.first())
+                        alignPanelToReference(m_views.first(), v);
                     setActivePanel(v);
                     return QMainWindow::eventFilter(watched, event);
                 }
@@ -1137,18 +1142,10 @@ void MainWindow::syncOtherView(BibleView *source, int book, int chapter, int ver
 
 bool MainWindow::isSyncableModule(Module *mod)
 {
-    if (!mod || !mod->isValid())
-        return false;
-    if (mod->isBibleText())
-        return true;
-    const QString t = mod->type().toLower();
-    if (t.contains(QStringLiteral("comment")) || t.contains(QStringLiteral("коммент")))
-        return true;
-    if (t.contains(QStringLiteral("dict")) || t.contains(QStringLiteral("слов")))
-        return true;
-    if (t == QStringLiteral("book") || t == QStringLiteral("bible"))
-        return true;
-    return false;
+    // Синхронизируем все установленные модули: переводы, подстрочники,
+    // комментарии, толкования, сноски, словари и карты. Где есть общие
+    // книги/главы/стихи — по месту, где их нет — по доле прокрутки.
+    return mod && mod->isValid();
 }
 
 void MainWindow::syncScrollFrom(BibleView *source, double ratio)
@@ -1159,14 +1156,60 @@ void MainWindow::syncScrollFrom(BibleView *source, double ratio)
     if (!isSyncableModule(srcMod))
         return;
 
+    int srcBook = 0, srcChapter = 0, srcVerse = 0, srcOffset = 0;
+    const bool havePlace = source->topPlace(&srcBook, &srcChapter, &srcVerse, &srcOffset);
+    // У комментариев и сносок якорь стиха может быть далеко за экраном.
+    // Такое смещение перенести точно нельзя — синхронизируем по доле.
+    int viewH = 600;
+    if (QTextBrowser *tb = source->textBrowser()) {
+        if (tb->viewport() && tb->viewport()->height() > 0)
+            viewH = tb->viewport()->height();
+    }
+    const bool usablePlace = havePlace && qAbs(srcOffset) <= qMax(120, viewH);
+
     m_syncingScroll = true;
     for (BibleView *other : m_views) {
         if (!other || other == source || !other->isVisible())
             continue;
-        if (!isSyncableModule(other->module()))
+        Module *dstMod = other->module();
+        if (!isSyncableModule(dstMod))
             continue;
-        other->setScrollRatio(ratio);
+        bool synced = false;
+        if (usablePlace) {
+            const int dstBook = dstMod->findBookIdMatching(srcMod, srcBook);
+            if (dstBook > 0)
+                synced = other->scrollToPlace(dstBook, srcChapter, srcVerse, srcOffset);
+        }
+        if (!synced)
+            other->setScrollRatio(ratio);
     }
+    m_syncingScroll = false;
+}
+
+void MainWindow::alignPanelToReference(BibleView *reference, BibleView *target)
+{
+    if (!m_scrollSyncEnabled || m_syncingScroll || m_syncingViews)
+        return;
+    if (!reference || !target || reference == target)
+        return;
+    if (!isSyncableModule(reference->module()) || !isSyncableModule(target->module()))
+        return;
+    int srcBook = 0, srcChapter = 0, srcVerse = 0, srcOffset = 0;
+    bool synced = false;
+    m_syncingScroll = true;
+    int viewH = 600;
+    if (QTextBrowser *tb = reference->textBrowser()) {
+        if (tb->viewport() && tb->viewport()->height() > 0)
+            viewH = tb->viewport()->height();
+    }
+    if (reference->topPlace(&srcBook, &srcChapter, &srcVerse, &srcOffset)
+        && qAbs(srcOffset) <= qMax(120, viewH)) {
+        const int dstBook = target->module()->findBookIdMatching(reference->module(), srcBook);
+        if (dstBook > 0)
+            synced = target->scrollToPlace(dstBook, srcChapter, srcVerse, srcOffset);
+    }
+    if (!synced)
+        target->setScrollRatio(reference->scrollRatio());
     m_syncingScroll = false;
 }
 
@@ -1231,42 +1274,64 @@ void MainWindow::openModuleManagerFor(BibleView *view, bool managementMode)
         if (!module || !view)
             return;
 
-        // Позиция ТОЛЬКО из другого окна с Библией (не из целевого).
+        // Место из другого окна (не из целевого): тот же стих на той же высоте.
         int refBook = 0;
         int refChapter = 1;
+        int refVerse = 1;
+        int refOffset = 0;
         Module *refMod = nullptr;
-
-        // 1) активное другое окно  2) первое другое с Библией
-        for (BibleView *other : m_views) {
-            if (!other || other == view || !other->isVisible() || !other->isActiveHighlight())
-                continue;
+        BibleView *refView = nullptr;
+        auto takeReference = [&](BibleView *other) -> bool {
+            if (!other || other == view || !other->isVisible())
+                return false;
             Module *om = other->module();
-            if (!om || !om->isValid() || !om->isBibleText() || other->currentBook() < 1)
-                continue;
-            refBook = other->currentBook();
-            refChapter = qMax(1, other->currentChapter());
-            refMod = om;
-            break;
-        }
-        if (refBook < 1) {
-            for (BibleView *other : m_views) {
-                if (!other || other == view || !other->isVisible())
-                    continue;
-                Module *om = other->module();
-                if (!om || !om->isValid() || !om->isBibleText() || other->currentBook() < 1)
-                    continue;
+            if (!om || !om->isValid() || other->currentBook() < 1)
+                return false;
+            int b = 0, c = 0, v = 0, off = 0;
+            if (other->topPlace(&b, &c, &v, &off)) {
+                refBook = b;
+                refChapter = qMax(1, c);
+                refVerse = v > 0 ? v : 1;
+                refOffset = off;
+            } else {
                 refBook = other->currentBook();
                 refChapter = qMax(1, other->currentChapter());
-                refMod = om;
-                break;
+                refVerse = 1;
+                refOffset = 0;
+            }
+            refMod = om;
+            refView = other;
+            return true;
+        };
+        // 1) активное другое окно  2) первое другое с Библией  3) любое другое
+        bool gotRef = false;
+        for (BibleView *other : m_views) {
+            if (!other || !other->isActiveHighlight() || !other->module()
+                || !other->module()->isBibleText())
+                continue;
+            if (takeReference(other)) { gotRef = true; break; }
+        }
+        if (!gotRef) {
+            for (BibleView *other : m_views) {
+                if (!other || !other->module() || !other->module()->isBibleText())
+                    continue;
+                if (takeReference(other)) { gotRef = true; break; }
+            }
+        }
+        if (!gotRef) {
+            for (BibleView *other : m_views) {
+                if (takeReference(other)) { gotRef = true; break; }
             }
         }
         // Если других окон нет — сохраняем позицию текущей панели
-        if (refBook < 1 && view->module() && view->module()->isValid()
-            && view->module()->isBibleText() && view->currentBook() > 0) {
+        if (!gotRef && view->module() && view->module()->isValid()
+            && view->currentBook() > 0) {
             refBook = view->currentBook();
             refChapter = qMax(1, view->currentChapter());
+            refVerse = 1;
+            refOffset = 0;
             refMod = view->module();
+            refView = view;
         }
 
         // Блокируем синк на всё время смены модуля, иначе setModule
@@ -1279,50 +1344,49 @@ void MainWindow::openModuleManagerFor(BibleView *view, bool managementMode)
         if (!module->isBibleText())
             view->recordHistoryPlace();
 
-        if (module->isBibleText()) {
-            int targetBook = 0;
-            int targetChapter = 1;
-
-            // Пытаемся попасть в ту же книгу и главу, что в соседнем окне
-            if (refBook > 0 && refMod) {
-                int dstBook = module->findBookIdMatching(refMod, refBook);
-                if (dstBook < 1)
-                    dstBook = refBook;
-                bool has = false;
-                for (const auto &b : module->books()) {
-                    if (b.id == dstBook) {
-                        has = true;
-                        break;
-                    }
-                }
-                if (has) {
-                    targetBook = dstBook;
-                    targetChapter = refChapter;
+        // Открываем ту же книгу/главу, что в окне-образце, для любого модуля,
+        // в котором такая книга есть (перевод, подстрочник, комментарий, сноски).
+        int targetBook = 0;
+        int targetChapter = refChapter;
+        if (refBook > 0 && refMod) {
+            int dstBook = module->findBookIdMatching(refMod, refBook);
+            if (dstBook < 1)
+                dstBook = refBook;
+            bool has = false;
+            for (const auto &b : module->books()) {
+                if (b.id == dstBook) {
+                    has = true;
+                    break;
                 }
             }
-
-            // Книги нет в новом модуле (напр. Бытие при только-НЗ) —
-            // открываем первую книгу модуля (для РБО — Матфей)
-            if (targetBook < 1) {
-                for (const auto &b : module->books()) {
-                    if (b.id > 0) {
-                        targetBook = b.id;
-                        targetChapter = 1;
-                        break;
-                    }
-                }
-            }
-
-            // Открываем с начала главы (заголовок и первые стихи видны)
-            if (targetBook > 0) {
-                view->goTo(targetBook, targetChapter, 1);
-                if (QTextBrowser *tv = view->findChild<QTextBrowser *>()) {
-                    if (QScrollBar *sb = tv->verticalScrollBar())
-                        sb->setValue(0);
-                }
-            }
-            // Соседние окна не трогаем: они остаются на своём месте чтения.
+            if (has)
+                targetBook = dstBook;
         }
+        // Книги нет в новом модуле (напр. Бытие при только-НЗ) —
+        // открываем первую книгу модуля (для РБО — Матфей)
+        if (targetBook < 1 && module->isBibleText()) {
+            for (const auto &b : module->books()) {
+                if (b.id > 0) {
+                    targetBook = b.id;
+                    targetChapter = 1;
+                    break;
+                }
+            }
+        }
+        if (targetBook > 0) {
+            const QVector<int> chs = module->chapterNumbers(targetBook);
+            if (!chs.isEmpty() && !chs.contains(targetChapter))
+                targetChapter = chs.first();
+            view->goTo(targetBook, targetChapter, 1);
+            // Ставим окно ровно на место окна-образца: тот же стих на той же
+            // высоте. Если стиха в модуле нет — ближайший существующий.
+            if (refView && refChapter == targetChapter && refVerse > 0) {
+                const QVector<int> verses = module->verseNumbers(targetBook, targetChapter);
+                if (!verses.isEmpty())
+                    view->scrollToPlace(targetBook, targetChapter, refVerse, refOffset);
+            }
+        }
+        // Соседние окна не трогаем: они остаются на своём месте чтения.
 
         m_syncingViews = wasSyncing;
 
