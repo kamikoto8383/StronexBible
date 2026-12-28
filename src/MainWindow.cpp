@@ -1096,8 +1096,12 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         while (w) {
             for (BibleView *v : m_views) {
                 if (v && (w == v || v->isAncestorOf(w))) {
-                    if (!m_views.isEmpty() && v != m_views.first())
+                    if (!m_views.isEmpty() && v != m_views.first()) {
+                        const bool prevSyncingViews = m_syncingViews;
+                        m_syncingViews = true;
                         alignPanelToReference(m_views.first(), v);
+                        m_syncingViews = prevSyncingViews;
+                    }
                     setActivePanel(v);
                     return QMainWindow::eventFilter(watched, event);
                 }
@@ -1168,6 +1172,8 @@ void MainWindow::syncScrollFrom(BibleView *source, double ratio)
     const bool usablePlace = havePlace && qAbs(srcOffset) <= qMax(120, viewH);
 
     m_syncingScroll = true;
+    const bool prevSyncingViews = m_syncingViews;
+    m_syncingViews = true;
     for (BibleView *other : m_views) {
         if (!other || other == source || !other->isVisible())
             continue;
@@ -1183,6 +1189,7 @@ void MainWindow::syncScrollFrom(BibleView *source, double ratio)
         if (!synced)
             other->setScrollRatio(ratio);
     }
+    m_syncingViews = prevSyncingViews;
     m_syncingScroll = false;
 }
 
@@ -1197,6 +1204,8 @@ void MainWindow::alignPanelToReference(BibleView *reference, BibleView *target)
     int srcBook = 0, srcChapter = 0, srcVerse = 0, srcOffset = 0;
     bool synced = false;
     m_syncingScroll = true;
+    const bool prevSyncingViews = m_syncingViews;
+    m_syncingViews = true;
     int viewH = 600;
     if (QTextBrowser *tb = reference->textBrowser()) {
         if (tb->viewport() && tb->viewport()->height() > 0)
@@ -1210,6 +1219,7 @@ void MainWindow::alignPanelToReference(BibleView *reference, BibleView *target)
     }
     if (!synced)
         target->setScrollRatio(reference->scrollRatio());
+    m_syncingViews = prevSyncingViews;
     m_syncingScroll = false;
 }
 
