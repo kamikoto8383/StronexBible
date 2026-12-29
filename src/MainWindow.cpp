@@ -258,7 +258,7 @@ void MainWindow::wireView(BibleView *view)
                     syncScrollFrom(src, m_pendingSyncRatio);
             });
         }
-        m_syncDebounce->start(50);
+        m_syncDebounce->start(16);
     });
     view->installEventFilter(this);
 }
@@ -1129,15 +1129,16 @@ void MainWindow::syncOtherView(BibleView *source, int book, int chapter, int ver
         const int dstBook = dstMod->findBookIdMatching(srcMod, book);
         if (dstBook < 1)
             continue;
-        // Уже на том же месте — не дёргаем (избегаем лишней перерисовки).
+        // Уже на том же месте — не дёргаем.
         if (other->currentBook() == dstBook && other->currentChapter() == chapter
             && other->currentVerse() == v)
             continue;
 
         other->setSyncEmitSuppressed(true);
-        // Offset в пикселях между разными модулями даёт рассинхрон вёрстки —
-        // всегда ставим стих к верху окна подписчика.
-        other->goTo(dstBook, chapter, v);
+        // goTo (пересборка HTML) — только при смене книги/главы.
+        // Внутри главы — только scrollToPlace, без рывка перезагрузки.
+        if (other->currentBook() != dstBook || other->currentChapter() != chapter)
+            other->goTo(dstBook, chapter, v);
         other->scrollToPlace(dstBook, chapter, v, 0);
         other->setSyncEmitSuppressed(false);
     }
@@ -1161,8 +1162,6 @@ void MainWindow::syncScrollFrom(BibleView *source, double ratio)
     if (!isSyncableModule(srcMod))
         return;
 
-    // Единый канал: при скролле синхронизируем по месту (книга/глава/стих),
-    // а не по пиксельному offset и не параллельно с verseChanged.
     int srcBook = 0, srcChapter = 0, srcVerse = 0, srcOffset = 0;
     const bool havePlace = source->topPlace(&srcBook, &srcChapter, &srcVerse, &srcOffset);
 
@@ -1171,7 +1170,6 @@ void MainWindow::syncScrollFrom(BibleView *source, double ratio)
     for (BibleView *other : m_views) {
         if (!other || other == source || !other->isVisible())
             continue;
-        // Только окна с ⇄ вкл — общая группа синхронизации.
         if (!other->syncEnabled())
             continue;
         Module *dstMod = other->module();
@@ -1184,12 +1182,19 @@ void MainWindow::syncScrollFrom(BibleView *source, double ratio)
             const int dstBook = dstMod->findBookIdMatching(srcMod, srcBook);
             if (dstBook > 0) {
                 const int v = srcVerse > 0 ? srcVerse : 1;
-                // Без pixel-offset: стих к верху. Ratio — только запасной путь.
-                if (other->currentBook() != dstBook || other->currentChapter() != srcChapter
-                    || other->currentVerse() != v) {
+                const bool needLoad = (other->currentBook() != dstBook
+                                       || other->currentChapter() != srcChapter);
+                if (needLoad) {
+                    // Смена главы — один раз пересобрать документ.
                     other->goTo(dstBook, srcChapter, v);
+                    synced = other->scrollToPlace(dstBook, srcChapter, v, 0);
+                } else {
+                    // Та же глава: плавно — доля прокрутки (без скачка стиха к верху
+                    // на каждый пиксель). Место в комбо подправит topPlace у ведомого
+                    // при следующем чтении; при необходимости чуть подтянем якорь.
+                    other->setScrollRatio(ratio);
+                    synced = true;
                 }
-                synced = other->scrollToPlace(dstBook, srcChapter, v, 0);
             }
         }
         if (!synced)
@@ -1220,7 +1225,8 @@ void MainWindow::alignPanelToReference(BibleView *reference, BibleView *target)
         const int dstBook = target->module()->findBookIdMatching(reference->module(), srcBook);
         if (dstBook > 0) {
             const int v = srcVerse > 0 ? srcVerse : 1;
-            target->goTo(dstBook, srcChapter, v);
+            if (target->currentBook() != dstBook || target->currentChapter() != srcChapter)
+                target->goTo(dstBook, srcChapter, v);
             synced = target->scrollToPlace(dstBook, srcChapter, v, 0);
         }
     }
