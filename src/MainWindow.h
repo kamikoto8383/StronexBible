@@ -94,6 +94,9 @@ private:
     bool m_syncingViews = false;
     bool m_syncingScroll = false;
     bool m_scrollSyncEnabled = true;
+    QTimer *m_syncDebounce = nullptr;
+    QPointer<BibleView> m_pendingSyncSource;
+    double m_pendingSyncRatio = 0;
     QAction *m_scrollSyncAction = nullptr;
     QLabel *m_splitRatioLabel = nullptr;
     QTimer *m_splitRatioHideTimer = nullptr;

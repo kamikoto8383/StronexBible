@@ -4490,7 +4490,7 @@ BibleView::BibleView(QWidget *parent)
         if (m_programmaticScroll || m_infiniteGuard || m_blockSettingsSave)
             return;
         ++m_scrollGen;
-        emit scrollRatioChanged(scrollRatio());
+        if (!m_suppressSyncEmit) emit scrollRatioChanged(scrollRatio());
         syncVerseFromScroll();
         maybeExtendChaptersOnScroll();
         snapToNextChapterOnScroll(scrolledDown);
@@ -6643,7 +6643,8 @@ void BibleView::syncVerseFromScroll()
         const bool changedChapter = (b != m_currentBook || c != m_currentChapter);
         updateCurrentPlaceFromScroll(b, c, v);
         if (changedChapter && !m_blockSettingsSave)
-            emit verseChanged(m_currentBook, m_currentChapter, m_currentVerse);
+            if (!m_suppressSyncEmit)
+                emit verseChanged(m_currentBook, m_currentChapter, m_currentVerse);
         return;
     }
     if (v == m_currentVerse)
@@ -7874,7 +7875,7 @@ void BibleView::snapToNextChapterOnScroll(bool scrolledDown)
     m_programmaticScroll = false;
     if (sb->value() == oldValue)
         return;
-    emit scrollRatioChanged(scrollRatio());
+    if (!m_suppressSyncEmit) emit scrollRatioChanged(scrollRatio());
     syncVerseFromScroll();
 }
 
@@ -7908,7 +7909,8 @@ void BibleView::loadChapter()
     if (continuousActive()) {
         loadContinuousAround(m_currentBook, m_currentChapter);
         if (!m_blockSettingsSave)
-            emit verseChanged(m_currentBook, m_currentChapter, m_currentVerse);
+            if (!m_suppressSyncEmit)
+                emit verseChanged(m_currentBook, m_currentChapter, m_currentVerse);
         return;
     }
     m_loadedChapters.clear();
@@ -8034,7 +8036,8 @@ void BibleView::loadChapter()
     // При setModule/goTo (m_blockSettingsSave) не синхронизируем соседей —
     // иначе «первая книга» утащит все окна на Бытие при «+».
     if (!m_blockSettingsSave)
-        emit verseChanged(m_currentBook, m_currentChapter, m_currentVerse);
+        if (!m_suppressSyncEmit)
+            emit verseChanged(m_currentBook, m_currentChapter, m_currentVerse);
 }
 
 

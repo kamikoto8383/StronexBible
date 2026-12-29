@@ -240,10 +240,25 @@ void MainWindow::wireView(BibleView *view)
         view->setFocus();
     });
     connect(view, &BibleView::verseChanged, this, [this, view](int book, int chapter, int verse) {
+        // Смена места из комбо/навигации — сразу по стиху (без ratio).
+        if (m_syncDebounce)
+            m_syncDebounce->stop();
         syncOtherView(view, book, chapter, verse);
     });
     connect(view, &BibleView::scrollRatioChanged, this, [this, view](double ratio) {
-        syncScrollFrom(view, ratio);
+        // Throttle: один apply после паузы скролла, чтобы не гонять 2–3 окна на каждый пиксель.
+        m_pendingSyncSource = view;
+        m_pendingSyncRatio = ratio;
+        if (!m_syncDebounce) {
+            m_syncDebounce = new QTimer(this);
+            m_syncDebounce->setSingleShot(true);
+            connect(m_syncDebounce, &QTimer::timeout, this, [this]() {
+                BibleView *src = m_pendingSyncSource;
+                if (src)
+                    syncScrollFrom(src, m_pendingSyncRatio);
+            });
+        }
+        m_syncDebounce->start(50);
     });
     view->installEventFilter(this);
 }
@@ -1087,9 +1102,23 @@ void MainWindow::syncOtherView(BibleView *source, int book, int chapter, int ver
     if (!srcMod || !srcMod->isValid())
         return;
 
+    // Опора — фактический верх экрана ведущего окна, не «запрошенный» стих.
+    int sb = book, sc = chapter, sv = verse, srcOffset = 0;
+    if (source->topPlace(&sb, &sc, &sv, &srcOffset) && sb > 0 && sc > 0) {
+        book = sb;
+        chapter = sc;
+        if (sv > 0)
+            verse = sv;
+    }
+    const int v = verse > 0 ? verse : 1;
+
     m_syncingViews = true;
+    m_syncingScroll = true;
     for (BibleView *other : m_views) {
         if (!other || other == source || !other->isVisible())
+            continue;
+        // В группе синка только окна с зажатой ⇄ (и ведущий, и ведомые).
+        if (!other->syncEnabled())
             continue;
         Module *dstMod = other->module();
         if (!dstMod || !dstMod->isValid())
@@ -1100,15 +1129,19 @@ void MainWindow::syncOtherView(BibleView *source, int book, int chapter, int ver
         const int dstBook = dstMod->findBookIdMatching(srcMod, book);
         if (dstBook < 1)
             continue;
+        // Уже на том же месте — не дёргаем (избегаем лишней перерисовки).
         if (other->currentBook() == dstBook && other->currentChapter() == chapter
-            && other->currentVerse() == verse)
+            && other->currentVerse() == v)
             continue;
-        int srcOffset = 0, sb = 0, sc = 0, sv = 0;
-        source->topPlace(&sb, &sc, &sv, &srcOffset);
-        const int v = (sv > 0) ? sv : (verse > 0 ? verse : 1);
+
+        other->setSyncEmitSuppressed(true);
+        // Offset в пикселях между разными модулями даёт рассинхрон вёрстки —
+        // всегда ставим стих к верху окна подписчика.
         other->goTo(dstBook, chapter, v);
-        other->scrollToPlace(dstBook, chapter, v, srcOffset);
+        other->scrollToPlace(dstBook, chapter, v, 0);
+        other->setSyncEmitSuppressed(false);
     }
+    m_syncingScroll = false;
     m_syncingViews = false;
 }
 
@@ -1128,38 +1161,42 @@ void MainWindow::syncScrollFrom(BibleView *source, double ratio)
     if (!isSyncableModule(srcMod))
         return;
 
+    // Единый канал: при скролле синхронизируем по месту (книга/глава/стих),
+    // а не по пиксельному offset и не параллельно с verseChanged.
     int srcBook = 0, srcChapter = 0, srcVerse = 0, srcOffset = 0;
     const bool havePlace = source->topPlace(&srcBook, &srcChapter, &srcVerse, &srcOffset);
-    int viewH = 600;
-    if (QTextBrowser *tb = source->textBrowser()) {
-        if (tb->viewport() && tb->viewport()->height() > 0)
-            viewH = tb->viewport()->height();
-    }
-    // Если якорь далеко за экраном, ставим его наверх (смещение 0),
-    // а не отказываемся от точной синхронизации.
-    int useOffset = srcOffset;
-    if (qAbs(useOffset) > viewH)
-        useOffset = 0;
 
     m_syncingScroll = true;
-    const bool prevSyncingViews = m_syncingViews;
     m_syncingViews = true;
     for (BibleView *other : m_views) {
         if (!other || other == source || !other->isVisible())
             continue;
-        Module *dstMod = other->module();
-        if (!isSyncableModule(dstMod) || !other->syncEnabled())
+        // Только окна с ⇄ вкл — общая группа синхронизации.
+        if (!other->syncEnabled())
             continue;
+        Module *dstMod = other->module();
+        if (!isSyncableModule(dstMod))
+            continue;
+
+        other->setSyncEmitSuppressed(true);
         bool synced = false;
-        if (havePlace) {
+        if (havePlace && srcBook > 0 && srcChapter > 0) {
             const int dstBook = dstMod->findBookIdMatching(srcMod, srcBook);
-            if (dstBook > 0)
-                synced = other->scrollToPlace(dstBook, srcChapter, srcVerse, useOffset);
+            if (dstBook > 0) {
+                const int v = srcVerse > 0 ? srcVerse : 1;
+                // Без pixel-offset: стих к верху. Ratio — только запасной путь.
+                if (other->currentBook() != dstBook || other->currentChapter() != srcChapter
+                    || other->currentVerse() != v) {
+                    other->goTo(dstBook, srcChapter, v);
+                }
+                synced = other->scrollToPlace(dstBook, srcChapter, v, 0);
+            }
         }
         if (!synced)
             other->setScrollRatio(ratio);
+        other->setSyncEmitSuppressed(false);
     }
-    m_syncingViews = prevSyncingViews;
+    m_syncingViews = false;
     m_syncingScroll = false;
 }
 
@@ -1174,26 +1211,23 @@ void MainWindow::alignPanelToReference(BibleView *reference, BibleView *target)
     // Явный клик по панели выравнивает её к опорной независимо от
     // состояния кнопки синхронизации: это разовое действие пользователя.
     int srcBook = 0, srcChapter = 0, srcVerse = 0, srcOffset = 0;
-    bool synced = false;
     m_syncingScroll = true;
-    const bool prevSyncingViews = m_syncingViews;
     m_syncingViews = true;
-    int viewH = 600;
-    if (QTextBrowser *tb = reference->textBrowser()) {
-        if (tb->viewport() && tb->viewport()->height() > 0)
-            viewH = tb->viewport()->height();
-    }
-    if (reference->topPlace(&srcBook, &srcChapter, &srcVerse, &srcOffset)) {
-        int useOffset = srcOffset;
-        if (qAbs(useOffset) > viewH)
-            useOffset = 0;
+    target->setSyncEmitSuppressed(true);
+    bool synced = false;
+    if (reference->topPlace(&srcBook, &srcChapter, &srcVerse, &srcOffset)
+        && srcBook > 0 && srcChapter > 0) {
         const int dstBook = target->module()->findBookIdMatching(reference->module(), srcBook);
-        if (dstBook > 0)
-            synced = target->scrollToPlace(dstBook, srcChapter, srcVerse, useOffset);
+        if (dstBook > 0) {
+            const int v = srcVerse > 0 ? srcVerse : 1;
+            target->goTo(dstBook, srcChapter, v);
+            synced = target->scrollToPlace(dstBook, srcChapter, v, 0);
+        }
     }
     if (!synced)
         target->setScrollRatio(reference->scrollRatio());
-    m_syncingViews = prevSyncingViews;
+    target->setSyncEmitSuppressed(false);
+    m_syncingViews = false;
     m_syncingScroll = false;
 }
 

@@ -84,6 +84,9 @@ public:
     // Синхронный скролл: доля 0.0–1.0
     bool syncEnabled() const { return m_syncEnabled; }
     void setSyncEnabled(bool enabled);
+    /** Подавить verseChanged/scrollRatioChanged (идёт применение синка с другого окна). */
+    void setSyncEmitSuppressed(bool suppressed) { m_suppressSyncEmit = suppressed; }
+    bool syncEmitSuppressed() const { return m_suppressSyncEmit; }
     void refreshSyncBtnStyle();
     double scrollRatio() const;
     void setScrollRatio(double ratio);
@@ -258,6 +261,7 @@ private:
     QPushButton *m_addBtn = nullptr;
     QPushButton *m_syncBtn = nullptr;
     bool m_syncEnabled = false;
+    bool m_suppressSyncEmit = false;
     QPushButton *m_prevBtn = nullptr;
     QPushButton *m_nextBtn = nullptr;
     QPushButton *m_strongBtn = nullptr;
