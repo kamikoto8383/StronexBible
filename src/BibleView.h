@@ -94,6 +94,19 @@ public:
     bool topPlace(int *book, int *chapter, int *verse, int *offsetPx) const;
     /** Прокрутить к месту так, чтобы якорь стиха был ровно на offsetPx от верха окна. */
     bool scrollToPlace(int book, int chapter, int verse, int offsetPx);
+    /** Верхнее место как (книга, глава, стих) + доля 0..1 внутри стиха.
+     *  verse == 0 — область заголовка главы (до стиха 1). */
+    bool topPlaceFraction(int *book, int *chapter, int *verse, double *frac) const;
+    /** Прокрутить к тому же месту: верх окна на доле frac внутри стиха. */
+    bool scrollToPlaceFraction(int book, int chapter, int verse, double frac);
+    /** Якоря главы: (стих, абсолютная Y в документе); стих 0 — начало главы. */
+    QVector<QPair<int, int>> chapterAnchorDocY(int book, int chapter) const;
+    /** Верх окна в координатах документа (px). */
+    int currentTopDocY() const;
+    /** Поставить верх между якорями verseA и verseB на доле frac. */
+    bool scrollBetweenAnchors(int book, int chapter, int verseA, int verseB, double frac);
+    /** Доводка стартовой позиции после того, как окно получило финальную раскладку. */
+    void restoreInitialPlace();
     QTextBrowser *textBrowser() const { return m_textView; }
 
 signals:
@@ -201,6 +214,17 @@ private:
     void applyPlacesLinkStyle(bool on);
     int visibleVerseAtTop() const;
     void syncVerseFromScroll();
+    struct PositionAnchor {
+        int pos = -1;
+        int book = 0;
+        int chapter = 0;
+        int verse = 0;
+        bool chapterStart = false;
+    };
+    void ensurePositionAnchors() const;
+    int docYForPosition(int pos) const;
+    QString anchorNameForPosition(const PositionAnchor &a) const;
+    QString findVerseAnchorFor(int book, int chapter, int verse) const;
     static QString highlightTerms(const QString &escapedText, const QString &query);
     void applyTextStyle();
     void refreshPanelChromeStyle();
@@ -233,6 +257,8 @@ private:
     int m_scrollGen = 0; // счётчик ручных прокруток (отменяет отложенный якорь)
     mutable QHash<QString, int> m_anchorCache;
     mutable bool m_anchorCacheValid = false;
+    mutable QVector<PositionAnchor> m_positionAnchors;
+    mutable bool m_positionAnchorsValid = false;
     QString m_lastSearchQuery;
     bool m_searchWholeWord = false;
     bool m_searchAllForms = false;
