@@ -1,6 +1,6 @@
 # StronexBible (BibleApp) — программа для изучения Библии
 
-Версия: 1.9.185. Приложение на Qt 6 / C++17 для Linux (Mint / Ubuntu).
+Версия: 1.9.186. Приложение на Qt 6 / C++17 для Linux (Mint / Ubuntu).
 Работает с модулями MyBible и «Цитаты из Библии» (BibleQuote), содержит
 встроенный Синодальный перевод и модуль «Радостная Весть».
 
@@ -68,9 +68,9 @@
 - Боковая панель истории включается и выключается в меню «Вид».
 
 ## Установка
-Скачайте `bibleapp_1.9.185_universal_amd64.deb` со страницы Releases:
+Скачайте `bibleapp_1.9.186_universal_amd64.deb` со страницы Releases:
 
-    sudo apt install ./bibleapp_1.9.185_universal_amd64.deb
+    sudo apt install ./bibleapp_1.9.186_universal_amd64.deb
 
 Один пакет работает на Linux Mint 21.3 (Qt 6.2) и 22.3 / Ubuntu 24.04
 (Qt 6.4): сборка универсальная, зависимости указаны с альтернативами

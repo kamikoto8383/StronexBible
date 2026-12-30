@@ -1518,9 +1518,22 @@ static QStringList wordFormStems(const QString &word)
     if (w.isEmpty())
         return {};
     const QString lower = w.toLower();
-    const QStringList suffixes = russianFormSuffixes(looksLikeVerb(lower));
+    const bool verbal = looksLikeVerb(lower);
+    const QStringList suffixes = russianFormSuffixes(verbal);
+    // У существительных не отрезаем окончания на согласную («Содом» не должен
+    // превращаться в «сод», «храм» — в «хр»): такие окончания бывают частью
+    // основы, и тогда косвенные падежи («Содома», «храма») терялись.
+    auto endsInConsonant = [](const QString &s) {
+        if (s.isEmpty())
+            return false;
+        const QChar c = s.back().toLower();
+        static const QString soft = QStringLiteral("аеёиоуыэюяьй");
+        return !soft.contains(c);
+    };
     int bestLen = 0;
     for (const QString &suf : suffixes) {
+        if (!verbal && endsInConsonant(suf))
+            continue;
         if (w.size() - suf.size() < 2)
             continue;
         if (lower.endsWith(suf) && suf.size() > bestLen)
@@ -1548,6 +1561,10 @@ static QStringList wordFormStems(const QString &word)
         out << w.left(5);
     else if (lower == QStringLiteral("мать") || lower == QStringLiteral("дочь"))
         out << (w.left(3) + QStringLiteral("ер"));
+    // Само слово тоже основа: если окончание отрезано неверно («Иерусалим»),
+    // исходная форма и её падежи всё равно найдутся.
+    if (!out.contains(w))
+        out << w;
     out.removeDuplicates();
     return out;
 }
@@ -1563,7 +1580,8 @@ QString Module::wordFormsPattern(const QString &word)
     QStringList endings;
     for (const QString &suf : russianFormSuffixes(looksLikeVerb(word.toLower())))
         endings << QRegularExpression::escape(suf);
-    return QStringLiteral("(?:%1)(?:%2|)")
+    // «-ск-»: прилагательные от того же слова («Содом» → «Содомские»).
+    return QStringLiteral("(?:%1)(?:ск)?(?:%2|)")
         .arg(stemsEsc.join(QLatin1Char('|')), endings.join(QLatin1Char('|')));
 }
 
